@@ -75,6 +75,5 @@ crashlytics-build.properties
 /[Aa]ssets/[Ss]treamingAssets/aa/*
 
 # Claude Code
-# Personal/local settings — keep shared config (settings.json, commands/, agents/) committable
-.claude/settings.local.json
+.claude/
 CLAUDE.local.md
