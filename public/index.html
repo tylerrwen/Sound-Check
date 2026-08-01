@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sound-Check · Rate music</title>
+  <link rel="preconnect" href="https://r2.theaudiodb.com" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/feed">♫ Sound-Check</a>
+    <form class="search-form" id="search-form" autocomplete="off">
+      <input type="search" id="search-input" placeholder="Search an artist…" />
+    </form>
+    <nav class="nav" id="nav"><!-- filled by app.js --></nav>
+  </header>
+
+  <main id="view" class="view"><!-- filled by app.js --></main>
+
+  <div class="modal-root" id="modal-root" hidden></div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

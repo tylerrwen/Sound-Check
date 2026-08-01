@@ -1,2 +1,84 @@
-# Sound-Check
+# ♫ Sound-Check
 
+A **Letterboxd for music** — search real artists, browse their albums and tracks, then
+rate (½–5 stars), review, favorite, and log what you've been listening to. Every rating
+shows up on your profile and in a shared activity feed.
+
+Built with a Node/Express + SQLite backend and a dependency-free vanilla-JS frontend.
+Music data comes from the free [Deezer public API](https://developers.deezer.com/api)
+(full discographies, cover art — no API key or account required).
+
+## Features
+
+- **Accounts** — register / log in (passwords hashed with bcrypt, sessions via JWT).
+- **Real catalog search** — find artists, drill into their discography, open an album to see its tracks.
+- **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
+  One rating per item; re-rating updates it in place.
+- **Profiles** — every user has a public page with their log and stats (count, average score,
+  albums vs. tracks, favorites).
+- **Activity feed** — the latest ratings from everyone on the homepage.
+
+## Getting started
+
+Requires **Node.js 20+**.
+
+```bash
+cd sound-check-web
+npm install        # already done if you see a node_modules/ folder
+cp .env.example .env   # (Windows: copy .env.example .env)  — a .env is already generated for you
+npm start
+```
+
+Then open **http://localhost:3000**.
+
+Use `npm run dev` to auto-restart on file changes.
+
+## Configuration (`.env`)
+
+| Variable            | Purpose                                                        |
+| ------------------- | ------------------------------------------------------------- |
+| `PORT`              | Server port (default `3000`).                                 |
+| `JWT_SECRET`        | Secret used to sign login tokens. A random one is pre-filled. |
+
+> Music data comes from the **Deezer public API**, which needs no key or account —
+> there's nothing to configure.
+
+## How it's put together
+
+```
+sound-check-web/
+├─ server/
+│  ├─ index.js     Express app; mounts routes and serves the frontend
+│  ├─ db.js        SQLite schema (users, entries) via better-sqlite3
+│  ├─ auth.js      register / login / me  (JWT + bcrypt)
+│  ├─ music.js     Deezer search: artists → full discography → tracks
+│  └─ entries.js   ratings CRUD, feed, and public profiles
+├─ public/
+│  ├─ index.html   app shell
+│  ├─ styles.css   dark, Letterboxd-inspired theme
+│  └─ app.js       the whole single-page app (router, views, rating modal)
+└─ data/           SQLite database (created on first run, git-ignored)
+```
+
+### API reference
+
+| Method | Route                         | Auth | Description                       |
+| ------ | ----------------------------- | ---- | -------------------------------- |
+| POST   | `/api/auth/register`          | –    | Create an account                |
+| POST   | `/api/auth/login`             | –    | Log in                           |
+| GET    | `/api/auth/me`                | ✓    | Current user                     |
+| GET    | `/api/search?q=`              | –    | Search artists                   |
+| GET    | `/api/artists/:id/albums`     | –    | An artist's discography          |
+| GET    | `/api/albums/:id`             | –    | Album details + track listing    |
+| GET    | `/api/entries`                | ✓    | Your log + stats                 |
+| POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |
+| DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
+| GET    | `/api/feed`                   | –    | Recent activity from all users   |
+| GET    | `/api/users/:username`        | –    | A user's public profile + stats  |
+
+## Notes
+
+- Data lives in a local SQLite file (`data/sound-check.db`) — no external database to set up.
+- The flow is **search an artist → pick any album from their full discography → rate the
+  album or any of its tracks**.
+- Run `npm run seed` to populate the feed with sample users and ratings.
