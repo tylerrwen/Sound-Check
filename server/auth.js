@@ -1,11 +1,29 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { mkdirSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import db from './db.js';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-insecure-secret';
 const TOKEN_TTL = '30d';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+export const avatarsDir = join(__dirname, '..', 'data', 'avatars');
+mkdirSync(avatarsDir, { recursive: true });
+
+const MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp' };
+
+// Delete any existing avatar file(s) for a user, whatever the extension.
+function clearAvatarFiles(userId) {
+  for (const f of readdirSync(avatarsDir)) {
+    if (f.startsWith(`user-${userId}.`)) {
+      try { unlinkSync(join(avatarsDir, f)); } catch {}
+    }
+  }
+}
 
 function sign(user) {
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, {
@@ -14,7 +32,13 @@ function sign(user) {
 }
 
 function publicUser(user) {
-  return { id: user.id, username: user.username, email: user.email, created_at: user.created_at };
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    created_at: user.created_at,
+    avatar_url: user.avatar_url || null,
+  };
 }
 
 // Middleware: attaches req.user if a valid Bearer token is present.
@@ -75,6 +99,38 @@ router.post('/login', (req, res) => {
 router.get('/me', authRequired, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json({ user: publicUser(user) });
+});
+
+// PUT /api/auth/avatar  — upload a profile picture as a base64 data URL
+router.put('/avatar', authRequired, (req, res) => {
+  const image = String(req.body?.image || '');
+  const m = image.match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) {
+    return res.status(400).json({ error: 'Please provide a PNG, JPEG or WebP image.' });
+  }
+  const ext = MIME_EXT[m[1]] || 'png';
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > 2 * 1024 * 1024) {
+    return res.status(413).json({ error: 'Image is too large (max 2 MB).' });
+  }
+
+  clearAvatarFiles(req.user.id);
+  const filename = `user-${req.user.id}.${ext}`;
+  writeFileSync(join(avatarsDir, filename), buf);
+
+  // Cache-busting suffix so the browser picks up the new image immediately.
+  const url = `/avatars/${filename}?v=${Date.now()}`;
+  db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(url, req.user.id);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  res.json({ user: publicUser(user) });
+});
+
+// DELETE /api/auth/avatar  — remove the profile picture
+router.delete('/avatar', authRequired, (req, res) => {
+  clearAvatarFiles(req.user.id);
+  db.prepare('UPDATE users SET avatar_url = NULL WHERE id = ?').run(req.user.id);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   res.json({ user: publicUser(user) });
 });
 

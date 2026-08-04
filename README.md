@@ -10,12 +10,15 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
 
 ## Features
 
-- **Accounts** — register / log in (passwords hashed with bcrypt, sessions via JWT).
+- **Accounts** — register / log in (passwords hashed with bcrypt, sessions via JWT), plus an
+  uploadable profile picture that appears on your profile, in the nav, and across the feed.
 - **Real catalog search** — find artists, drill into their discography, open an album to see its tracks.
 - **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
   One rating per item; re-rating updates it in place.
 - **Profiles** — every user has a public page with their log and stats (count, average score,
   albums vs. tracks, favorites).
+- **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
+  you've rated); they headline your profile for everyone to see.
 - **Activity feed** — the latest ratings from everyone on the homepage.
 
 ## Getting started
@@ -67,14 +70,18 @@ sound-check-web/
 | POST   | `/api/auth/register`          | –    | Create an account                |
 | POST   | `/api/auth/login`             | –    | Log in                           |
 | GET    | `/api/auth/me`                | ✓    | Current user                     |
+| PUT    | `/api/auth/avatar`            | ✓    | Upload a profile picture         |
+| DELETE | `/api/auth/avatar`            | ✓    | Remove your profile picture      |
 | GET    | `/api/search?q=`              | –    | Search artists                   |
 | GET    | `/api/artists/:id/albums`     | –    | An artist's discography          |
 | GET    | `/api/albums/:id`             | –    | Album details + track listing    |
 | GET    | `/api/entries`                | ✓    | Your log + stats                 |
 | POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |
 | DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
+| GET    | `/api/favorites`              | ✓    | Your top-5 albums & songs        |
+| PUT    | `/api/favorites`              | ✓    | Replace a ranked top-5 list      |
 | GET    | `/api/feed`                   | –    | Recent activity from all users   |
-| GET    | `/api/users/:username`        | –    | A user's public profile + stats  |
+| GET    | `/api/users/:username`        | –    | Public profile + stats + top-5s  |
 
 ## Notes
 

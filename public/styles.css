@@ -176,6 +176,8 @@ button { font-family: inherit; cursor: pointer; }
 .album-head .info { flex: 1; min-width: 240px; }
 .album-head h1 { margin: 4px 0 6px; font-size: 30px; }
 .album-head .by { font-size: 16px; color: var(--text-dim); }
+.artist-link { color: #fff; font-weight: 600; }
+.artist-link:hover { color: var(--accent); text-decoration: underline; }
 .album-head .desc { margin-top: 14px; color: var(--text-dim); font-size: 13.5px; max-width: 640px;
   display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 
@@ -253,6 +255,63 @@ button { font-family: inherit; cursor: pointer; }
 .check-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 14px; font-size: 14px; color: var(--text-dim); }
 .modal .actions { display: flex; gap: 10px; margin-top: 20px; }
 .modal .actions .spacer { flex: 1; }
+
+/* ---------- Avatars ---------- */
+.avatar {
+  border-radius: 50%; object-fit: cover; background: var(--bg-elev-2);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 700; flex: 0 0 auto; overflow: hidden;
+}
+.avatar.placeholder { background: linear-gradient(180deg, var(--bg-elev-2), var(--bg-elev)); }
+.avatar-lg { width: 96px; height: 96px; font-size: 40px; border: 1px solid var(--line); }
+.avatar-sm { width: 22px; height: 22px; font-size: 11px; }
+.avatar-xs { width: 16px; height: 16px; font-size: 9px; }
+
+.profile-head { display: flex; align-items: center; gap: 18px; margin-bottom: 18px; }
+.profile-id { min-width: 0; }
+.nav-profile { display: inline-flex; align-items: center; gap: 7px; }
+.badge-user { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ---------- Top 5 favorites ---------- */
+.fav-head { display: flex; align-items: center; justify-content: space-between; margin: 26px 0 10px; }
+.fav-row {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
+}
+.fav-tile { position: relative; cursor: pointer; }
+.fav-tile:hover .fav-cover { border-color: var(--accent-2); }
+.fav-tile:hover .fav-t { color: var(--accent); }
+.fav-cover {
+  width: 100%; aspect-ratio: 1 / 1; height: auto; border-radius: var(--radius);
+  object-fit: cover; background: var(--bg-elev-2); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; font-size: 30px; color: var(--text-faint);
+}
+.fav-rank {
+  position: absolute; top: 6px; left: 6px; z-index: 1;
+  width: 22px; height: 22px; border-radius: 50%; background: rgba(0,0,0,0.72);
+  color: var(--accent); font-size: 12px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.fav-t { font-size: 13px; font-weight: 600; color: #fff; margin-top: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-a { font-size: 12px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-empty { grid-column: 1 / -1; color: var(--text-dim); font-size: 13.5px; padding: 6px 0; }
+
+@media (max-width: 560px) { .fav-row { grid-template-columns: repeat(3, 1fr); } }
+
+/* Favorites editor modal */
+.fav-modal { max-width: 520px; max-height: 82vh; overflow-y: auto; }
+.fav-edit-list, .fav-pick-list { display: flex; flex-direction: column; gap: 8px; }
+.fav-pick-list { max-height: 260px; overflow-y: auto; }
+.fav-edit-row, .fav-pick-row {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg-elev-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+}
+.fav-pos { width: 18px; text-align: center; font-weight: 700; color: var(--accent); }
+.fav-mini { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; background: var(--bg-elev);
+  display: flex; align-items: center; justify-content: center; font-size: 18px; color: var(--text-faint); flex: 0 0 auto; }
+.fav-edit-meta { flex: 1; min-width: 0; }
+.fav-edit-btns { display: flex; gap: 4px; flex: 0 0 auto; }
+.fav-edit-btns .btn, .fav-pick-row .btn { padding: 4px 8px; }
 
 /* ---------- Toast ---------- */
 .toast {

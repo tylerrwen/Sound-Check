@@ -3,7 +3,7 @@ import express from 'express';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import authRouter from './auth.js';
+import authRouter, { avatarsDir } from './auth.js';
 import musicRouter from './music.js';
 import entriesRouter from './entries.js';
 
@@ -11,7 +11,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json());
+// Limit accommodates base64-encoded avatar uploads (client downsizes to ~256px).
+app.use(express.json({ limit: '3mb' }));
+
+// User-uploaded profile pictures.
+app.use('/avatars', express.static(avatarsDir));
 
 app.use('/api/auth', authRouter);
 app.use('/api', musicRouter);

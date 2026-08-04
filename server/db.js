@@ -40,6 +40,29 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_entries_user ON entries(user_id);
   CREATE INDEX IF NOT EXISTS idx_entries_created ON entries(created_at);
+
+  CREATE TABLE IF NOT EXISTS favorites (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_type    TEXT NOT NULL CHECK (item_type IN ('album','track')),
+    position     INTEGER NOT NULL CHECK (position BETWEEN 1 AND 5),
+    source_id    TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    artist       TEXT NOT NULL,
+    image_url    TEXT,
+    release_date TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, item_type, position),
+    UNIQUE (user_id, item_type, source_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id);
 `);
+
+// --- Migrations for databases created before a column existed ---
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('avatar_url')) {
+  db.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT');
+}
 
 export default db;

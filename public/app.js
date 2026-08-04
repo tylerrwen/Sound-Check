@@ -45,6 +45,72 @@ function cover(url, extraClass = '', icon = '♫') {
   return `<div class="cover placeholder ${extraClass}">${icon}</div>`;
 }
 
+// Round profile picture; falls back to the user's first initial.
+function avatarImg(url, name, cls = '') {
+  if (url) return `<img class="avatar ${cls}" src="${esc(url)}" alt="" />`;
+  const initial = (name || '?').trim().charAt(0).toUpperCase() || '?';
+  return `<div class="avatar placeholder ${cls}">${esc(initial)}</div>`;
+}
+
+// Center-crop + downscale a chosen image to a square JPEG data URL (keeps uploads small).
+function downscaleImage(file, size = 256) {
+  return new Promise((resolve, reject) => {
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) {
+      return reject(new Error('Use a PNG, JPEG or WebP image.'));
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('That image could not be loaded.'));
+      img.onload = () => {
+        const s = Math.min(img.width, img.height);
+        const sx = (img.width - s) / 2;
+        const sy = (img.height - s) / 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, sx, sy, s, s, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// Prompt for a file, then upload it as the current user's avatar.
+function pickAndUploadAvatar() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp';
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const image = await downscaleImage(file, 256);
+      const res = await api('/auth/avatar', { method: 'PUT', body: { image } });
+      setSession(state.token, res.user);
+      toast('Profile photo updated ✓');
+      route();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  input.click();
+}
+
+async function removeAvatar() {
+  try {
+    const res = await api('/auth/avatar', { method: 'DELETE' });
+    setSession(state.token, res.user);
+    toast('Profile photo removed');
+    route();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
@@ -81,7 +147,7 @@ function logout() {
 function renderNav() {
   if (state.user) {
     navEl.innerHTML = `
-      <a href="#/me">Profile</a>
+      <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
       <a href="#/feed">Feed</a>
       <button id="logout-btn">Log out</button>`;
     document.getElementById('logout-btn').onclick = logout;
@@ -268,7 +334,7 @@ function entryCard(e) {
         <div class="sub">${esc(e.artist)}</div>
         <div class="row">
           ${starHtml(e.rating)}
-          ${e.username ? `<a class="badge" href="#/u/${esc(e.username)}">@${esc(e.username)}</a>` : `<span class="badge">${e.item_type}</span>`}
+          ${e.username ? `<a class="badge badge-user" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</a>` : `<span class="badge">${e.item_type}</span>`}
         </div>
         ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
       </div>
@@ -370,7 +436,11 @@ async function renderAlbum(id) {
       <div class="info">
         <div class="badge">album</div>
         <h1>${esc(album.title)}</h1>
-        <div class="by">${esc(album.artist)}${album.release_date ? ` · ${esc(album.release_date)}` : ''}</div>
+        <div class="by">${
+          album.artist_id
+            ? `<a class="artist-link" href="#/artist/${esc(album.artist_id)}">${esc(album.artist)}</a>`
+            : esc(album.artist)
+        }${album.release_date ? ` · ${esc(album.release_date)}` : ''}</div>
         ${album.genre ? `<div class="muted" style="margin-top:6px">${esc(album.genre)}</div>` : ''}
         <div class="hero-actions btn-row">
           <button class="btn btn-accent" id="rate-album">
@@ -422,10 +492,24 @@ async function renderProfile(username) {
     isMe = true;
   }
   const { user, entries, stats } = data;
+  const favs = data.favorites || { albums: [], tracks: [] };
 
   viewEl.innerHTML = `
     <div class="section-title">${isMe ? 'Your profile' : `@${esc(user.username)}`}</div>
-    <h1 style="margin:0 0 4px">@${esc(user.username)}</h1>
+    <div class="profile-head">
+      ${avatarImg(user.avatar_url, user.username, 'avatar-lg')}
+      <div class="profile-id">
+        <h1 style="margin:0 0 4px">@${esc(user.username)}</h1>
+        ${
+          isMe
+            ? `<div class="btn-row">
+                 <button class="btn btn-sm" id="avatar-change">${user.avatar_url ? 'Change photo' : 'Add photo'}</button>
+                 ${user.avatar_url ? '<button class="btn btn-sm btn-danger" id="avatar-remove">Remove</button>' : ''}
+               </div>`
+            : ''
+        }
+      </div>
+    </div>
     <div class="stats">
       <div class="stat"><div class="n">${stats.count}</div><div class="l">Ratings</div></div>
       <div class="stat"><div class="n">${stats.average ?? '—'}</div><div class="l">Avg score</div></div>
@@ -433,6 +517,10 @@ async function renderProfile(username) {
       <div class="stat"><div class="n">${stats.tracks}</div><div class="l">Tracks</div></div>
       <div class="stat"><div class="n">${stats.favorites}</div><div class="l">❤ Favorites</div></div>
     </div>
+
+    ${favSection('★ Top 5 albums', 'album', favs.albums, isMe)}
+    ${favSection('★ Top 5 songs', 'track', favs.tracks, isMe)}
+
     <div class="section-title">${isMe ? 'Your log' : 'Their log'}</div>
     ${
       entries.length
@@ -440,6 +528,176 @@ async function renderProfile(username) {
         : `<div class="center-note">No ratings yet. Search for an artist to get started.</div>`
     }`;
   wireCards();
+
+  // Avatar controls (own profile only).
+  const changeBtn = document.getElementById('avatar-change');
+  if (changeBtn) changeBtn.onclick = pickAndUploadAvatar;
+  const removeBtn = document.getElementById('avatar-remove');
+  if (removeBtn) removeBtn.onclick = removeAvatar;
+
+  // Open the editor for a top-5 list (own profile only).
+  viewEl.querySelectorAll('[data-edit-fav]').forEach((b) => {
+    b.onclick = () => {
+      const type = b.dataset.editFav;
+      const current = type === 'album' ? favs.albums : favs.tracks;
+      const candidates = entries.filter((e) => e.item_type === type);
+      openFavoritesEditor(type, current, candidates);
+    };
+  });
+
+  // Clicking a favorite tile opens the album, or the rating modal for a track.
+  viewEl.querySelectorAll('[data-fav-open]').forEach((el) => {
+    el.onclick = () => {
+      const f = JSON.parse(el.dataset.favOpen);
+      if (el.dataset.type === 'album') location.hash = `#/album/${idFromSource(f.source_id)}`;
+      else openRateModal({ ...f, item_type: 'track' });
+    };
+  });
+}
+
+// A "Top 5" strip on a profile. `list` is ordered; shows an Edit button when isMe.
+function favSection(title, item_type, list, isMe) {
+  const icon = item_type === 'track' ? '♪' : '♫';
+  const tiles = list.length
+    ? list
+        .map(
+          (f, i) => `
+      <div class="fav-tile" data-type="${item_type}" data-fav-open='${esc(JSON.stringify(f))}'>
+        <div class="fav-rank">${i + 1}</div>
+        ${cover(f.image_url, 'fav-cover', icon)}
+        <div class="fav-t">${esc(f.title)}</div>
+        <div class="fav-a">${esc(f.artist)}</div>
+      </div>`
+        )
+        .join('')
+    : `<div class="fav-empty">${isMe ? 'No favorites yet — hit Edit to pick your top 5.' : 'None chosen yet.'}</div>`;
+  return `
+    <div class="fav-head">
+      <div class="section-title" style="margin:0">${title}</div>
+      ${isMe ? `<button class="btn btn-sm" data-edit-fav="${item_type}">Edit</button>` : ''}
+    </div>
+    <div class="fav-row">${tiles}</div>`;
+}
+
+// Modal for editing one top-5 list: reorder/remove current picks, add from rated items.
+function openFavoritesEditor(item_type, current, candidates) {
+  const noun = item_type === 'album' ? 'albums' : 'songs';
+  const icon = item_type === 'track' ? '♪' : '♫';
+  let selected = current.map((f) => ({
+    source_id: f.source_id,
+    title: f.title,
+    artist: f.artist,
+    image_url: f.image_url,
+    release_date: f.release_date,
+  }));
+
+  modalRoot.hidden = false;
+  const close = () => {
+    modalRoot.hidden = true;
+    modalRoot.innerHTML = '';
+  };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  const move = (i, dir) => {
+    const j = i + dir;
+    if (j < 0 || j >= selected.length) return;
+    [selected[i], selected[j]] = [selected[j], selected[i]];
+    draw();
+  };
+  const remove = (i) => { selected.splice(i, 1); draw(); };
+  const add = (c) => {
+    if (selected.length >= 5) return toast('You can pick up to 5.');
+    if (selected.some((s) => s.source_id === c.source_id)) return;
+    selected.push({
+      source_id: c.source_id,
+      title: c.title,
+      artist: c.artist,
+      image_url: c.image_url,
+      release_date: c.release_date,
+    });
+    draw();
+  };
+
+  async function save() {
+    try {
+      await api('/favorites', { method: 'PUT', body: { item_type, items: selected } });
+      close();
+      toast('Favorites saved ✓');
+      route();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function draw() {
+    const chosen = new Set(selected.map((s) => s.source_id));
+    const available = candidates.filter((c) => !chosen.has(c.source_id));
+    const full = selected.length >= 5;
+    modalRoot.innerHTML = `
+      <div class="modal fav-modal">
+        <h3 style="margin:0 0 4px">Your top 5 ${noun}</h3>
+        <div class="muted" style="font-size:12.5px;margin-bottom:14px">${selected.length}/5 chosen · reorder with ↑ ↓</div>
+
+        <div class="fav-edit-list">
+          ${
+            selected.length
+              ? selected
+                  .map(
+                    (s, i) => `
+            <div class="fav-edit-row">
+              <span class="fav-pos">${i + 1}</span>
+              ${cover(s.image_url, 'fav-mini', icon)}
+              <div class="fav-edit-meta"><div class="fav-t">${esc(s.title)}</div><div class="fav-a">${esc(s.artist)}</div></div>
+              <div class="fav-edit-btns">
+                <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+                <button class="btn btn-sm" data-down="${i}" ${i === selected.length - 1 ? 'disabled' : ''}>↓</button>
+                <button class="btn btn-sm btn-danger" data-rm="${i}">✕</button>
+              </div>
+            </div>`
+                  )
+                  .join('')
+              : `<div class="muted">Nothing selected yet — add up to 5 below.</div>`
+          }
+        </div>
+
+        <div class="section-title" style="margin:16px 0 8px">Add from your rated ${noun}</div>
+        <div class="fav-pick-list">
+          ${
+            available.length
+              ? available
+                  .map(
+                    (c, idx) => `
+            <div class="fav-pick-row">
+              ${cover(c.image_url, 'fav-mini', icon)}
+              <div class="fav-edit-meta"><div class="fav-t">${esc(c.title)}</div><div class="fav-a">${esc(c.artist)}</div></div>
+              <button class="btn btn-sm btn-accent" data-add="${idx}" ${full ? 'disabled' : ''}>+ Add</button>
+            </div>`
+                  )
+                  .join('')
+              : `<div class="muted">${
+                  candidates.length
+                    ? `All your rated ${noun} are already in the list.`
+                    : `Rate some ${noun} first, then you can add them here.`
+                }</div>`
+          }
+        </div>
+
+        <div class="actions">
+          <div class="spacer"></div>
+          <button class="btn btn-sm" id="fav-cancel">Cancel</button>
+          <button class="btn btn-accent btn-sm" id="fav-save">Save</button>
+        </div>
+      </div>`;
+
+    modalRoot.querySelectorAll('[data-up]').forEach((b) => (b.onclick = () => move(+b.dataset.up, -1)));
+    modalRoot.querySelectorAll('[data-down]').forEach((b) => (b.onclick = () => move(+b.dataset.down, 1)));
+    modalRoot.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => remove(+b.dataset.rm)));
+    modalRoot.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => add(available[+b.dataset.add])));
+    document.getElementById('fav-cancel').onclick = close;
+    document.getElementById('fav-save').onclick = save;
+  }
+
+  draw();
 }
 
 function renderLogin() {
