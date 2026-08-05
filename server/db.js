@@ -57,6 +57,35 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id);
+
+  CREATE TABLE IF NOT EXISTS follows (
+    follower_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    followee_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (follower_id, followee_id),
+    CHECK (follower_id <> followee_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_follows_followee ON follows(followee_id);
+
+  CREATE TABLE IF NOT EXISTS entry_likes (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, entry_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_entry_likes_entry ON entry_likes(entry_id);
+
+  CREATE TABLE IF NOT EXISTS comments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_comments_entry ON comments(entry_id, created_at);
 `);
 
 // --- Migrations for databases created before a column existed ---

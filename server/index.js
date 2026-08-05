@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import authRouter, { avatarsDir } from './auth.js';
 import musicRouter from './music.js';
 import entriesRouter from './entries.js';
+import socialRouter from './social.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -20,6 +21,7 @@ app.use('/avatars', express.static(avatarsDir));
 app.use('/api/auth', authRouter);
 app.use('/api', musicRouter);
 app.use('/api', entriesRouter);
+app.use('/api', socialRouter);
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 

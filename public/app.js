@@ -303,22 +303,44 @@ async function openRateModal(item) {
 }
 
 // ---------- Views ----------
-async function renderFeed() {
+async function renderFeed(scope) {
+  // Default to a personalized feed when signed in, otherwise everyone's.
+  const resolved = scope === 'following' || scope === 'everyone'
+    ? scope
+    : state.user ? 'following' : 'everyone';
   loading();
-  const { entries } = await api('/feed');
+  const { entries, scope: actual } = await api(`/feed?scope=${resolved}`);
+
+  const tabs = `
+    <div class="tabs feed-tabs">
+      <button class="${actual === 'following' ? 'active' : ''}" data-scope="following" ${state.user ? '' : 'disabled'}>Following</button>
+      <button class="${actual === 'everyone' ? 'active' : ''}" data-scope="everyone">Everyone</button>
+    </div>`;
+
+  let body;
   if (!entries.length) {
-    viewEl.innerHTML = `
-      <div class="center-note">
-        <h2>Welcome to Sound-Check 🎧</h2>
-        <p>Search for an artist above to find albums and songs, then rate and review them.</p>
-        ${!state.user ? '<p><a class="btn btn-accent" href="#/login">Create an account</a></p>' : ''}
-      </div>`;
-    return;
+    body = actual === 'following'
+      ? `<div class="center-note">
+           <h2>Your feed is quiet</h2>
+           <p>Follow other listeners to see what they're rating. Browse the
+              <a href="#/feed/everyone">Everyone</a> tab to find people.</p>
+         </div>`
+      : `<div class="center-note">
+           <h2>Welcome to Sound-Check 🎧</h2>
+           <p>Search for an artist above to find albums and songs, then rate and review them.</p>
+           ${!state.user ? '<p><a class="btn btn-accent" href="#/login">Create an account</a></p>' : ''}
+         </div>`;
+  } else {
+    body = `<div class="grid">${entries.map(entryCard).join('')}</div>`;
   }
-  viewEl.innerHTML = `
-    <div class="section-title">Recent activity</div>
-    <div class="grid">${entries.map(entryCard).join('')}</div>`;
+
+  viewEl.innerHTML = tabs + body;
+  viewEl.querySelectorAll('.feed-tabs button[data-scope]').forEach((b) => {
+    b.onclick = () => { if (!b.disabled) location.hash = `#/feed/${b.dataset.scope}`; };
+  });
   wireCards();
+  wireLikes();
+  wireComments();
 }
 
 function entryCard(e) {
@@ -337,8 +359,149 @@ function entryCard(e) {
           ${e.username ? `<a class="badge badge-user" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</a>` : `<span class="badge">${e.item_type}</span>`}
         </div>
         ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
+        <div class="card-foot">
+          <button class="like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" title="Like this rating">
+            <span class="heart">♥</span> <span class="like-n">${e.like_count || 0}</span>
+          </button>
+          <button class="cmt-btn" data-cmt='${esc(JSON.stringify({ id: e.id, title: e.title, artist: e.artist }))}' title="Comments">
+            <span class="bubble">💬</span> <span class="cmt-n">${e.comment_count || 0}</span>
+          </button>
+        </div>
       </div>
     </div>`;
+}
+
+// Wire the heart buttons on entry cards (feed + profiles).
+function wireLikes() {
+  viewEl.querySelectorAll('[data-like]').forEach((b) => {
+    b.onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!state.user) {
+        location.hash = '#/login';
+        return toast('Sign in to like ratings.');
+      }
+      const id = b.dataset.like;
+      const liked = b.classList.contains('liked');
+      b.disabled = true;
+      try {
+        const res = await api(`/entries/${id}/like`, { method: liked ? 'DELETE' : 'POST' });
+        b.classList.toggle('liked', res.liked);
+        b.querySelector('.like-n').textContent = res.likeCount;
+      } catch (err) {
+        toast(err.message);
+      }
+      b.disabled = false;
+    };
+  });
+}
+
+// Wire the comment buttons on entry cards; each opens the thread modal.
+function wireComments() {
+  viewEl.querySelectorAll('[data-cmt]').forEach((b) => {
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      openCommentsModal(JSON.parse(b.dataset.cmt), b);
+    };
+  });
+}
+
+function cmtRow(c) {
+  const mine = state.user && state.user.username.toLowerCase() === c.username.toLowerCase();
+  return `
+    <div class="cmt-row">
+      <a class="cmt-av" href="#/u/${esc(c.username)}">${avatarImg(c.avatar_url, c.username, 'avatar-xs')}</a>
+      <div class="cmt-main">
+        <div class="cmt-head">
+          <a class="cmt-user" href="#/u/${esc(c.username)}">@${esc(c.username)}</a>
+          ${mine ? `<button class="cmt-del" data-del-cmt="${c.id}" title="Delete">✕</button>` : ''}
+        </div>
+        <div class="cmt-text">${esc(c.body)}</div>
+      </div>
+    </div>`;
+}
+
+// Modal thread for one rating: read the comments, add or delete your own.
+// `btnEl` is the card's comment button, whose count we refresh on close.
+async function openCommentsModal(meta, btnEl) {
+  modalRoot.hidden = false;
+  let currentCount = null;
+
+  const close = () => {
+    modalRoot.hidden = true;
+    modalRoot.innerHTML = '';
+    if (btnEl && currentCount != null) {
+      const n = btnEl.querySelector('.cmt-n');
+      if (n) n.textContent = currentCount;
+    }
+  };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  async function load() {
+    let comments = [];
+    try {
+      comments = (await api(`/entries/${meta.id}/comments`)).comments;
+    } catch (err) {
+      toast(err.message);
+    }
+    currentCount = comments.length;
+
+    modalRoot.innerHTML = `
+      <div class="modal cmt-modal">
+        <h3 style="margin:0 0 2px">Comments</h3>
+        <div class="muted" style="font-size:12.5px;margin-bottom:14px">${esc(meta.title)} · ${esc(meta.artist)}</div>
+        <div class="cmt-list">
+          ${comments.length ? comments.map(cmtRow).join('') : '<div class="muted">No comments yet — start the conversation.</div>'}
+        </div>
+        ${
+          state.user
+            ? `<div class="field" style="margin-top:14px">
+                 <textarea id="cmt-body" rows="3" placeholder="Add a comment…"></textarea>
+               </div>
+               <div class="actions">
+                 <div class="spacer"></div>
+                 <button class="btn btn-sm" id="cmt-close">Close</button>
+                 <button class="btn btn-accent btn-sm" id="cmt-post">Post</button>
+               </div>`
+            : `<div class="actions" style="margin-top:14px">
+                 <div class="spacer"></div>
+                 <button class="btn btn-sm" id="cmt-close">Close</button>
+                 <a class="btn btn-accent btn-sm" href="#/login" id="cmt-signin">Sign in to comment</a>
+               </div>`
+        }
+      </div>`;
+
+    modalRoot.querySelectorAll('[data-del-cmt]').forEach((d) => {
+      d.onclick = async () => {
+        try {
+          await api(`/comments/${d.dataset.delCmt}`, { method: 'DELETE' });
+          load();
+        } catch (err) {
+          toast(err.message);
+        }
+      };
+    });
+    document.getElementById('cmt-close').onclick = close;
+    const signin = document.getElementById('cmt-signin');
+    if (signin) signin.onclick = close;
+    const post = document.getElementById('cmt-post');
+    if (post) {
+      post.onclick = async () => {
+        const body = document.getElementById('cmt-body').value.trim();
+        if (!body) return toast('Write something first.');
+        post.disabled = true;
+        try {
+          await api(`/entries/${meta.id}/comments`, { method: 'POST', body: { body } });
+          toast('Comment posted ✓');
+          load();
+        } catch (err) {
+          toast(err.message);
+          post.disabled = false;
+        }
+      };
+    }
+  }
+
+  load();
 }
 
 async function renderSearch(q) {
@@ -500,13 +663,19 @@ async function renderProfile(username) {
       ${avatarImg(user.avatar_url, user.username, 'avatar-lg')}
       <div class="profile-id">
         <h1 style="margin:0 0 4px">@${esc(user.username)}</h1>
+        <div class="profile-meta">
+          <a class="count-chip" href="#/u/${esc(user.username)}/followers"><b>${data.followers ?? 0}</b> followers</a>
+          <a class="count-chip" href="#/u/${esc(user.username)}/following"><b>${data.following ?? 0}</b> following</a>
+        </div>
         ${
           isMe
             ? `<div class="btn-row">
                  <button class="btn btn-sm" id="avatar-change">${user.avatar_url ? 'Change photo' : 'Add photo'}</button>
                  ${user.avatar_url ? '<button class="btn btn-sm btn-danger" id="avatar-remove">Remove</button>' : ''}
                </div>`
-            : ''
+            : state.user
+              ? `<button class="btn btn-sm ${data.isFollowing ? '' : 'btn-accent'}" id="follow-btn">${data.isFollowing ? 'Following' : 'Follow'}</button>`
+              : ''
         }
       </div>
     </div>
@@ -528,12 +697,36 @@ async function renderProfile(username) {
         : `<div class="center-note">No ratings yet. Search for an artist to get started.</div>`
     }`;
   wireCards();
+  wireLikes();
+  wireComments();
 
   // Avatar controls (own profile only).
   const changeBtn = document.getElementById('avatar-change');
   if (changeBtn) changeBtn.onclick = pickAndUploadAvatar;
   const removeBtn = document.getElementById('avatar-remove');
   if (removeBtn) removeBtn.onclick = removeAvatar;
+
+  // Follow / unfollow (other users' profiles, when signed in).
+  const followBtn = document.getElementById('follow-btn');
+  if (followBtn) {
+    let following = data.isFollowing;
+    followBtn.onclick = async () => {
+      followBtn.disabled = true;
+      try {
+        const res = await api(`/users/${encodeURIComponent(user.username)}/follow`, {
+          method: following ? 'DELETE' : 'POST',
+        });
+        following = res.isFollowing;
+        followBtn.textContent = following ? 'Following' : 'Follow';
+        followBtn.classList.toggle('btn-accent', !following);
+        const chip = viewEl.querySelector('.profile-meta .count-chip b');
+        if (chip) chip.textContent = res.followers;
+      } catch (err) {
+        toast(err.message);
+      }
+      followBtn.disabled = false;
+    };
+  }
 
   // Open the editor for a top-5 list (own profile only).
   viewEl.querySelectorAll('[data-edit-fav]').forEach((b) => {
@@ -551,6 +744,59 @@ async function renderProfile(username) {
       const f = JSON.parse(el.dataset.favOpen);
       if (el.dataset.type === 'album') location.hash = `#/album/${idFromSource(f.source_id)}`;
       else openRateModal({ ...f, item_type: 'track' });
+    };
+  });
+}
+
+// A list of users (followers or following) with an inline follow toggle.
+async function renderUserList(username, kind) {
+  loading();
+  const { user, users } = await api(`/users/${encodeURIComponent(username)}/${kind}`);
+  const heading = kind === 'followers' ? 'Followers' : 'Following';
+  viewEl.innerHTML = `
+    <div class="section-title">
+      <a class="artist-link" href="#/u/${esc(user.username)}">@${esc(user.username)}</a> · ${heading}
+    </div>
+    ${
+      users.length
+        ? `<div class="user-list">${users.map(userRow).join('')}</div>`
+        : `<div class="center-note">${
+            kind === 'followers' ? 'No followers yet.' : 'Not following anyone yet.'
+          }</div>`
+    }`;
+  wireUserRows();
+}
+
+function userRow(u) {
+  return `
+    <div class="user-row">
+      <a class="user-row-id" href="#/u/${esc(u.username)}">
+        ${avatarImg(u.avatar_url, u.username, 'avatar-sm')}@${esc(u.username)}
+      </a>
+      ${
+        !u.isMe && state.user
+          ? `<button class="btn btn-sm ${u.isFollowing ? '' : 'btn-accent'}" data-follow="${esc(u.username)}">${u.isFollowing ? 'Following' : 'Follow'}</button>`
+          : ''
+      }
+    </div>`;
+}
+
+function wireUserRows() {
+  viewEl.querySelectorAll('[data-follow]').forEach((b) => {
+    b.onclick = async () => {
+      const uname = b.dataset.follow;
+      const following = b.textContent.trim() === 'Following';
+      b.disabled = true;
+      try {
+        const res = await api(`/users/${encodeURIComponent(uname)}/follow`, {
+          method: following ? 'DELETE' : 'POST',
+        });
+        b.textContent = res.isFollowing ? 'Following' : 'Follow';
+        b.classList.toggle('btn-accent', !res.isFollowing);
+      } catch (err) {
+        toast(err.message);
+      }
+      b.disabled = false;
     };
   });
 }
@@ -777,14 +1023,18 @@ function wireCards() {
 // ---------- Router ----------
 async function route() {
   const hash = location.hash || '#/feed';
-  const [, path, arg] = hash.split('/');
+  const [, path, arg, sub] = hash.split('/');
   try {
-    if (path === 'feed' || !path) return renderFeed();
+    if (path === 'feed' || !path) return renderFeed(arg);
     if (path === 'search') return renderSearch(decodeURIComponent(arg || ''));
     if (path === 'artist') return renderArtist(arg);
     if (path === 'album') return renderAlbum(arg);
     if (path === 'me') return renderProfile(null);
-    if (path === 'u') return renderProfile(decodeURIComponent(arg || ''));
+    if (path === 'u') {
+      const uname = decodeURIComponent(arg || '');
+      if (sub === 'followers' || sub === 'following') return renderUserList(uname, sub);
+      return renderProfile(uname);
+    }
     if (path === 'login') return renderLogin();
     renderFeed();
   } catch (err) {

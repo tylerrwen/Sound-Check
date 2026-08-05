@@ -329,6 +329,66 @@ button { font-family: inherit; cursor: pointer; }
 .hero-actions { margin-top: 18px; }
 .spinner { text-align: center; padding: 60px; color: var(--text-dim); }
 
+/* Feed scope tabs: compact + left-aligned, unlike the full-width auth tabs. */
+.feed-tabs { display: inline-flex; margin-bottom: 20px; }
+.feed-tabs button { flex: 0 0 auto; padding: 8px 20px; }
+.feed-tabs button:disabled { opacity: 0.4; cursor: default; }
+
+/* Follower / following counts under a profile name. */
+.profile-meta { display: flex; gap: 16px; margin: 2px 0 8px; }
+.count-chip { color: var(--text-dim); font-size: 13px; }
+.count-chip b { color: var(--text); }
+.count-chip:hover { color: var(--accent); }
+
+/* Follower / following list rows. */
+.user-list { display: flex; flex-direction: column; gap: 8px; max-width: 460px; }
+.user-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-elev);
+}
+.user-row-id { display: flex; align-items: center; gap: 10px; color: #fff; font-weight: 600; min-width: 0; }
+.user-row-id:hover { color: var(--accent); }
+
+/* Like (heart) button on entry cards. */
+.card-foot { margin-top: 8px; }
+.like-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 11px; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent;
+  color: var(--text-dim); font-size: 12.5px; font-weight: 600;
+}
+.like-btn:hover { border-color: #ff5b6e; color: #fff; }
+.like-btn.liked { color: #ff5b6e; border-color: #ff5b6e; }
+.like-btn .heart { font-size: 13px; line-height: 1; }
+.like-btn:disabled { opacity: 0.6; }
+.card-foot { display: flex; gap: 8px; }
+
+/* Comment (bubble) button on entry cards. */
+.cmt-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 11px; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent;
+  color: var(--text-dim); font-size: 12.5px; font-weight: 600;
+}
+.cmt-btn:hover { border-color: var(--accent-2); color: #fff; }
+.cmt-btn .bubble { font-size: 12px; line-height: 1; }
+
+/* Comments modal. */
+.cmt-modal { max-width: 460px; }
+.cmt-list { display: flex; flex-direction: column; gap: 14px; max-height: 44vh; overflow-y: auto; }
+.cmt-row { display: flex; gap: 10px; }
+.cmt-av { flex: 0 0 auto; }
+.cmt-main { min-width: 0; flex: 1; }
+.cmt-head { display: flex; align-items: center; gap: 8px; }
+.cmt-user { color: #fff; font-weight: 600; font-size: 13px; }
+.cmt-user:hover { color: var(--accent); }
+.cmt-del {
+  margin-left: auto; background: transparent; border: none;
+  color: var(--text-dim); font-size: 12px; padding: 2px 4px;
+}
+.cmt-del:hover { color: #ff5b6e; }
+.cmt-text { color: var(--text); font-size: 13.5px; margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
+
 @media (max-width: 640px) {
   .search-form { max-width: none; }
   .brand span.full { display: none; }

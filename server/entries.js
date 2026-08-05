@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import db from './db.js';
-import { authRequired } from './auth.js';
+import { authRequired, authOptional } from './auth.js';
+import { counts, isFollowing } from './social.js';
 
 const router = Router();
 
@@ -9,6 +10,13 @@ const ALLOWED_SORT = {
   rating: 'rating DESC, updated_at DESC',
   title: 'title COLLATE NOCASE ASC',
 };
+
+// Per-card social stats: like tally, whether the viewer (@viewer, 0 when signed
+// out) liked it, and the comment count.
+const CARD_STAT_COLS = `
+  (SELECT COUNT(*) FROM entry_likes el WHERE el.entry_id = e.id) AS like_count,
+  EXISTS(SELECT 1 FROM entry_likes el WHERE el.entry_id = e.id AND el.user_id = @viewer) AS liked_by_me,
+  (SELECT COUNT(*) FROM comments c WHERE c.entry_id = e.id) AS comment_count`;
 
 // A user's top-5 lists, split by type and ordered by rank.
 function getFavorites(userId) {
@@ -169,29 +177,54 @@ router.put('/favorites', authRequired, (req, res) => {
   res.json({ favorites: getFavorites(req.user.id) });
 });
 
-// GET /api/feed  — recent public activity across all users
-router.get('/feed', (req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT e.*, u.username, u.avatar_url
-         FROM entries e JOIN users u ON u.id = e.user_id
-        ORDER BY e.updated_at DESC
-        LIMIT 40`
-    )
-    .all();
-  res.json({ entries: rows });
+// GET /api/feed  — recent activity. ?scope=following limits it to people the
+// signed-in user follows; otherwise (or when signed out) it's everyone's.
+router.get('/feed', authOptional, (req, res) => {
+  const viewer = req.user?.id ?? 0;
+  const friends = req.query.scope === 'following' && req.user;
+  const rows = friends
+    ? db
+        .prepare(
+          `SELECT e.*, u.username, u.avatar_url, ${CARD_STAT_COLS}
+             FROM entries e
+             JOIN users u ON u.id = e.user_id
+             JOIN follows f ON f.followee_id = e.user_id AND f.follower_id = @me
+            ORDER BY e.updated_at DESC
+            LIMIT 40`
+        )
+        .all({ me: req.user.id, viewer })
+    : db
+        .prepare(
+          `SELECT e.*, u.username, u.avatar_url, ${CARD_STAT_COLS}
+             FROM entries e JOIN users u ON u.id = e.user_id
+            ORDER BY e.updated_at DESC
+            LIMIT 40`
+        )
+        .all({ viewer });
+  res.json({ entries: rows, scope: friends ? 'following' : 'everyone' });
 });
 
-// GET /api/users/:username  — public profile + their log
-router.get('/users/:username', (req, res) => {
+// GET /api/users/:username  — public profile + their log. Personalizes the
+// follow relationship when a token is present.
+router.get('/users/:username', authOptional, (req, res) => {
   const user = db
     .prepare('SELECT id, username, created_at, avatar_url FROM users WHERE lower(username) = lower(?)')
     .get(req.params.username);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   const rows = db
-    .prepare('SELECT * FROM entries WHERE user_id = ? ORDER BY updated_at DESC')
-    .all(user.id);
-  res.json({ user, entries: rows, stats: stats(rows), favorites: getFavorites(user.id) });
+    .prepare(
+      `SELECT e.*, ${CARD_STAT_COLS} FROM entries e WHERE e.user_id = @uid ORDER BY e.updated_at DESC`
+    )
+    .all({ uid: user.id, viewer: req.user?.id ?? 0 });
+  res.json({
+    user,
+    entries: rows,
+    stats: stats(rows),
+    favorites: getFavorites(user.id),
+    ...counts(user.id),
+    isFollowing: isFollowing(req.user?.id, user.id),
+    isMe: req.user?.id === user.id,
+  });
 });
 
 export default router;

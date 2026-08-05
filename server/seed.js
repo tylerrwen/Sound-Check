@@ -88,6 +88,26 @@ const upsertEntry = db.prepare(`
      rating=@rating, review=@review, is_favorite=@is_favorite, updated_at=datetime('now')
 `);
 
+// Who follows whom among the sample users, so the "Following" feed has content.
+const SAMPLE_FOLLOWS = [
+  ['ava_listens', 'marcus_hifi'],
+  ['ava_listens', 'nina_notes'],
+  ['marcus_hifi', 'ava_listens'],
+  ['marcus_hifi', 'devon_spins'],
+  ['nina_notes', 'ava_listens'],
+  ['devon_spins', 'ava_listens'],
+  ['devon_spins', 'nina_notes'],
+];
+
+// Sample comments, attached to seeded albums by title.
+const SAMPLE_COMMENTS = [
+  { author: 'marcus_hifi', album: 'In Rainbows', body: 'Weird Fishes is the peak, totally agree.' },
+  { author: 'nina_notes', album: 'In Rainbows', body: 'This one got me through a rough winter.' },
+  { author: 'ava_listens', album: 'Blonde', body: 'Self Control still wrecks me every time.' },
+  { author: 'devon_spins', album: 'good kid, m.A.A.d city', body: 'The storytelling is unreal.' },
+  { author: 'ava_listens', album: 'Discovery', body: 'Aerodynamic into Digital Love = pure joy.' },
+];
+
 async function run() {
   const users = {};
   for (const u of SAMPLE_USERS) users[u.username] = ensureUser(u);
@@ -95,6 +115,15 @@ async function run() {
   const clear = db.prepare('DELETE FROM entries WHERE user_id = ?');
   for (const u of Object.values(users)) clear.run(u.id);
   console.log(`Users ready: ${Object.keys(users).join(', ')}`);
+
+  // Refresh the sample follow graph.
+  const insFollow = db.prepare(
+    'INSERT OR IGNORE INTO follows (follower_id, followee_id) VALUES (?, ?)'
+  );
+  for (const [a, b] of SAMPLE_FOLLOWS) {
+    if (users[a] && users[b]) insFollow.run(users[a].id, users[b].id);
+  }
+  console.log(`Follows ready: ${SAMPLE_FOLLOWS.length} relationships.`);
 
   let ok = 0;
   for (const r of ALBUM_RATINGS) {
@@ -123,6 +152,37 @@ async function run() {
     }
     await new Promise((res) => setTimeout(res, 200));
   }
+  // Sample likes: each user likes a few of the other sample users' ratings.
+  // (Likes on the sample users' old entries were cascade-removed when we
+  // cleared their entries above, so we just add fresh ones.)
+  const sampleIds = Object.values(users).map((u) => u.id);
+  const placeholders = sampleIds.map(() => '?').join(',');
+  const insLike = db.prepare('INSERT OR IGNORE INTO entry_likes (user_id, entry_id) VALUES (?, ?)');
+  let likeN = 0;
+  for (const u of Object.values(users)) {
+    const others = db
+      .prepare(
+        `SELECT id FROM entries WHERE user_id != ? AND user_id IN (${placeholders})
+         ORDER BY id LIMIT 3`
+      )
+      .all(u.id, ...sampleIds);
+    for (const e of others) likeN += insLike.run(u.id, e.id).changes;
+  }
+  console.log(`Seeded ${likeN} likes.`);
+
+  // Sample comments (targets are sample-user entries, so re-runs stay clean:
+  // their old comments were cascade-removed when the entries were cleared).
+  const insCmt = db.prepare('INSERT INTO comments (entry_id, user_id, body) VALUES (?, ?, ?)');
+  let cmtN = 0;
+  for (const c of SAMPLE_COMMENTS) {
+    const e = db.prepare('SELECT id FROM entries WHERE title = ? LIMIT 1').get(c.album);
+    if (e && users[c.author]) {
+      insCmt.run(e.id, users[c.author].id, c.body);
+      cmtN++;
+    }
+  }
+  console.log(`Seeded ${cmtN} comments.`);
+
   console.log(`\nSeeded ${ok} ratings. Done.`);
 }
 

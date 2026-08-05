@@ -54,6 +54,17 @@ export function authRequired(req, res, next) {
   }
 }
 
+// Middleware: attaches req.user if a valid token is present, otherwise continues
+// anonymously. For endpoints that are public but personalize when signed in.
+export function authOptional(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (token) {
+    try { req.user = jwt.verify(token, JWT_SECRET); } catch {}
+  }
+  next();
+}
+
 router.post('/register', (req, res) => {
   const username = String(req.body.username || '').trim();
   const email = String(req.body.email || '').trim().toLowerCase();
