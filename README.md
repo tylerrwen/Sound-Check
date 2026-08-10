@@ -22,6 +22,8 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   albums vs. tracks, favorites), and the comments they've left around the site.
 - **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
   you've rated); they headline your profile for everyone to see.
+- **Notifications** — get notified when someone follows you or comments on / likes one of your
+  ratings, with an unread badge in the nav.
 - **Activity feed** — the latest ratings from everyone on the homepage.
 
 ## Getting started
@@ -88,6 +90,10 @@ sound-check-web/
 | DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
 | GET    | `/api/favorites`              | ✓    | Your top-5 albums & songs        |
 | PUT    | `/api/favorites`              | ✓    | Replace a ranked top-5 list      |
+| GET    | `/api/notifications`          | ✓    | Your notifications + unread count |
+| POST   | `/api/notifications/read`     | ✓    | Mark all notifications read       |
+| DELETE | `/api/notifications/:id`      | ✓    | Dismiss one notification          |
+| DELETE | `/api/notifications`          | ✓    | Clear all your notifications      |
 | GET    | `/api/feed`                   | –    | Recent activity from all users   |
 | GET    | `/api/users/:username`        | –    | Public profile + stats + top-5s  |
 

@@ -88,6 +88,18 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_comments_entry ON comments(entry_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,  -- recipient
+    actor_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,  -- who triggered it
+    type       TEXT NOT NULL CHECK (type IN ('follow','comment','like')),
+    entry_id   INTEGER REFERENCES entries(id) ON DELETE CASCADE,         -- context (comment/like)
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    read_at    TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 `);
 
 // --- Migrations for databases created before a column existed ---

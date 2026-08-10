@@ -133,6 +133,7 @@ function setSession(token, user) {
   localStorage.setItem('sc_token', token);
   localStorage.setItem('sc_user', JSON.stringify(user));
   renderNav();
+  refreshNotifBadge();
 }
 
 function logout() {
@@ -149,12 +150,136 @@ function renderNav() {
     navEl.innerHTML = `
       <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
       <a href="#/feed">Feed</a>
+      <a class="nav-notif" href="#/notifications" title="Notifications">🔔<span class="notif-badge" hidden>0</span></a>
       <button id="logout-btn">Log out</button>`;
     document.getElementById('logout-btn').onclick = logout;
   } else {
     navEl.innerHTML = `
       <a href="#/feed">Feed</a>
       <a class="btn-primary" href="#/login">Sign in</a>`;
+  }
+}
+
+// Set the nav's unread-notifications badge to a specific count.
+function setNotifBadge(unread) {
+  const badge = document.querySelector('.notif-badge');
+  if (!badge) return;
+  badge.textContent = unread > 99 ? '99+' : String(unread);
+  badge.hidden = !unread;
+}
+
+// Refresh the unread-notifications badge from the server.
+async function refreshNotifBadge() {
+  if (!state.user) return;
+  try {
+    const { unread } = await api('/notifications/unread-count');
+    setNotifBadge(unread);
+  } catch {
+    /* ignore — badge just stays as-is */
+  }
+}
+
+// Where a comment/like notification points (the rated item's page).
+function notifItemLink(n) {
+  if (!n.entry_id || !n.source_id) return null;
+  const kind = n.item_type === 'album' ? 'album' : 'track';
+  return `#/${kind}/${idFromSource(n.source_id)}`;
+}
+
+function notifRow(n) {
+  const who = `<a class="notif-user" href="#/u/${esc(n.actor_username)}">@${esc(n.actor_username)}</a>`;
+  const item = n.title ? `<b>${esc(n.title)}</b>` : 'your rating';
+  let msg;
+  let href;
+  if (n.type === 'follow') {
+    msg = `${who} started following you`;
+    href = `#/u/${esc(n.actor_username)}`;
+  } else if (n.type === 'comment') {
+    msg = `${who} commented on your rating of ${item}`;
+    href = notifItemLink(n) || `#/u/${esc(n.actor_username)}`;
+  } else {
+    msg = `${who} liked your rating of ${item}`;
+    href = notifItemLink(n) || `#/u/${esc(n.actor_username)}`;
+  }
+  return `
+    <div class="notif-row ${n.read_at ? '' : 'unread'}" data-href="${href}">
+      ${avatarImg(n.actor_avatar, n.actor_username, 'avatar-sm')}
+      <div class="notif-main">
+        <div class="notif-msg">${msg}</div>
+        <div class="muted notif-time">${esc(String(n.created_at).slice(0, 10))}</div>
+      </div>
+      <button class="notif-dismiss" data-dismiss="${n.id}" title="Dismiss" aria-label="Dismiss">✕</button>
+    </div>`;
+}
+
+async function renderNotifications() {
+  if (!state.user) return (location.hash = '#/login');
+  loading();
+  let data;
+  try {
+    data = await api('/notifications');
+  } catch (err) {
+    viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+    return;
+  }
+  const { notifications } = data;
+
+  viewEl.innerHTML = `
+    <div class="fav-head">
+      <div class="section-title" style="margin:0">Notifications</div>
+      ${notifications.length ? '<button class="btn btn-sm" id="notif-clear">Clear all</button>' : ''}
+    </div>
+    ${
+      notifications.length
+        ? `<div class="notif-list">${notifications.map(notifRow).join('')}</div>`
+        : `<div class="center-note">No notifications yet — follow people and rate music to get things going.</div>`
+    }`;
+
+  const listEl = viewEl.querySelector('.notif-list');
+
+  // Navigate on row click (but not the @username link or the dismiss button).
+  viewEl.querySelectorAll('.notif-row[data-href]').forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('a') || e.target.closest('[data-dismiss]')) return;
+      location.hash = el.dataset.href;
+    };
+  });
+
+  // Dismiss a single notification.
+  viewEl.querySelectorAll('[data-dismiss]').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        const res = await api(`/notifications/${btn.dataset.dismiss}`, { method: 'DELETE' });
+        btn.closest('.notif-row')?.remove();
+        setNotifBadge(res.unread ?? 0);
+        if (listEl && !listEl.querySelector('.notif-row')) renderNotifications();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+
+  // Clear all.
+  const clearBtn = document.getElementById('notif-clear');
+  if (clearBtn) {
+    clearBtn.onclick = async () => {
+      try {
+        await api('/notifications', { method: 'DELETE' });
+        setNotifBadge(0);
+        renderNotifications();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  }
+
+  // Opening the page clears the unread state.
+  try {
+    await api('/notifications/read', { method: 'POST' });
+    setNotifBadge(0);
+  } catch {
+    /* non-fatal */
   }
 }
 
@@ -1182,6 +1307,7 @@ async function route() {
     if (path === 'album') return renderAlbum(arg);
     if (path === 'track') return renderTrack(arg);
     if (path === 'me') return renderProfile(null);
+    if (path === 'notifications') return renderNotifications();
     if (path === 'u') {
       const uname = decodeURIComponent(arg || '');
       if (sub === 'followers' || sub === 'following') return renderUserList(uname, sub);
@@ -1313,3 +1439,7 @@ route();
 if (state.token) {
   api('/auth/me').catch(() => logout());
 }
+
+// Keep the notifications badge current: once now, then poll periodically.
+refreshNotifBadge();
+setInterval(refreshNotifBadge, 60_000);

@@ -302,6 +302,77 @@ test('comments create, list, delete-ownership, and show on commenter profile', a
   assert.equal(removed.status, 200);
 });
 
+// ---------- notifications ----------
+test('notifications fire for follow/comment/like, never for your own actions', async () => {
+  const owner = await makeUser();
+  const actor = await makeUser();
+
+  const created = await req('POST', '/api/entries', {
+    token: owner.token,
+    body: albumBody('album:900', { title: 'Notif Album' }),
+  });
+  const entryId = created.body.entry.id;
+
+  await req('POST', `/api/users/${owner.username}/follow`, { token: actor.token });
+  await req('POST', `/api/entries/${entryId}/comments`, { token: actor.token, body: { body: 'nice' } });
+  await req('POST', `/api/entries/${entryId}/like`, { token: actor.token });
+
+  const list = await req('GET', '/api/notifications', { token: owner.token });
+  assert.equal(list.body.notifications.length, 3);
+  assert.equal(list.body.unread, 3);
+  assert.deepEqual(list.body.notifications.map((n) => n.type).sort(), ['comment', 'follow', 'like']);
+
+  const comment = list.body.notifications.find((n) => n.type === 'comment');
+  assert.equal(comment.actor_username, actor.username);
+  assert.equal(comment.title, 'Notif Album'); // context is joined in
+
+  // The actor gets nothing from their own activity.
+  const actorList = await req('GET', '/api/notifications', { token: actor.token });
+  assert.equal(actorList.body.notifications.length, 0);
+
+  // Acting on your own rating creates no notification.
+  await req('POST', `/api/entries/${entryId}/comments`, { token: owner.token, body: { body: 'self' } });
+  await req('POST', `/api/entries/${entryId}/like`, { token: owner.token });
+  const unchanged = await req('GET', '/api/notifications', { token: owner.token });
+  assert.equal(unchanged.body.notifications.length, 3);
+
+  // Marking read zeroes the unread count.
+  await req('POST', '/api/notifications/read', { token: owner.token });
+  const after = await req('GET', '/api/notifications/unread-count', { token: owner.token });
+  assert.equal(after.body.unread, 0);
+});
+
+test('notifications can be dismissed individually and cleared all at once', async () => {
+  const owner = await makeUser();
+  const actor = await makeUser();
+  const created = await req('POST', '/api/entries', {
+    token: owner.token,
+    body: albumBody('album:901', { title: 'Dismiss Album' }),
+  });
+  const entryId = created.body.entry.id;
+  await req('POST', `/api/users/${owner.username}/follow`, { token: actor.token });
+  await req('POST', `/api/entries/${entryId}/comments`, { token: actor.token, body: { body: 'yo' } });
+
+  let list = await req('GET', '/api/notifications', { token: owner.token });
+  assert.equal(list.body.notifications.length, 2);
+
+  // Dismiss one.
+  const first = list.body.notifications[0].id;
+  const del = await req('DELETE', `/api/notifications/${first}`, { token: owner.token });
+  assert.equal(del.status, 200);
+  list = await req('GET', '/api/notifications', { token: owner.token });
+  assert.equal(list.body.notifications.length, 1);
+
+  // Can't dismiss someone else's / a missing notification.
+  const forbidden = await req('DELETE', `/api/notifications/${first}`, { token: actor.token });
+  assert.equal(forbidden.status, 404);
+
+  // Clear all.
+  await req('DELETE', '/api/notifications', { token: owner.token });
+  list = await req('GET', '/api/notifications', { token: owner.token });
+  assert.equal(list.body.notifications.length, 0);
+});
+
 // ---------- item summary ----------
 test('item summary averages ratings and floats reviews to the top', async () => {
   const a = await makeUser();
