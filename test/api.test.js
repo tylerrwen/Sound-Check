@@ -19,6 +19,7 @@ before(async () => {
   process.env.SC_DB_PATH = join(tmp, 'test.db');
   process.env.SC_AVATARS_DIR = join(tmp, 'avatars');
   process.env.JWT_SECRET = 'test-secret';
+  process.env.SC_DISABLE_RATE_LIMIT = '1'; // suite fires many requests from one IP
 
   // Import AFTER env is set so db.js/auth.js pick up the temp paths.
   const { default: app } = await import('../server/app.js');
@@ -126,6 +127,17 @@ test('protected routes reject missing/invalid tokens', async () => {
   assert.equal(noToken.status, 401);
   const badToken = await req('GET', '/api/auth/me', { token: 'not-a-jwt' });
   assert.equal(badToken.status, 401);
+});
+
+test('malformed JSON body gets a clean 400, not an HTML 500', async () => {
+  const res = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{ not valid json',
+  });
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.ok(body.error);
 });
 
 // ---------- entries (ratings) ----------

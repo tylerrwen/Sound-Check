@@ -44,7 +44,10 @@ Use `npm run dev` to auto-restart on file changes.
 | Variable            | Purpose                                                        |
 | ------------------- | ------------------------------------------------------------- |
 | `PORT`              | Server port (default `3000`).                                 |
-| `JWT_SECRET`        | Secret used to sign login tokens. A random one is pre-filled. |
+| `JWT_SECRET`        | Secret used to sign login tokens. A random one is pre-filled. **Required** when `NODE_ENV=production` — the server refuses to start with the insecure default there. |
+
+Abuse-prone endpoints (login, register, avatar upload, commenting) are rate-limited
+per IP. Set `SC_DISABLE_RATE_LIMIT=1` to turn that off (used by the test suite).
 
 > Music data comes from the **Deezer public API**, which needs no key or account —
 > there's nothing to configure.

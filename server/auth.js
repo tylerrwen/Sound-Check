@@ -5,10 +5,24 @@ import { mkdirSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
+import { rateLimit } from './rateLimit.js';
 
 const router = Router();
+
+// A signing secret is mandatory in production; fall back (loudly) only in dev.
+if (!process.env.JWT_SECRET) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET must be set in production — refusing to start with an insecure default.');
+  }
+  console.warn('⚠  JWT_SECRET is not set — using an insecure development secret. Set JWT_SECRET in your .env.');
+}
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-insecure-secret';
 const TOKEN_TTL = '30d';
+
+// Throttle abuse-prone endpoints (per IP).
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many login attempts. Please wait a few minutes.' });
+const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 15, message: 'Too many accounts created from here. Please try again later.' });
+const avatarLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 30, message: 'Too many uploads. Please try again later.' });
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // SC_AVATARS_DIR lets tests write uploads to a throwaway directory.
@@ -66,7 +80,7 @@ export function authOptional(req, res, next) {
   next();
 }
 
-router.post('/register', (req, res) => {
+router.post('/register', registerLimiter, (req, res) => {
   const username = String(req.body.username || '').trim();
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
@@ -95,7 +109,7 @@ router.post('/register', (req, res) => {
   res.status(201).json({ token: sign(user), user: publicUser(user) });
 });
 
-router.post('/login', (req, res) => {
+router.post('/login', loginLimiter, (req, res) => {
   const login = String(req.body.login || '').trim().toLowerCase();
   const password = String(req.body.password || '');
 
@@ -115,7 +129,7 @@ router.get('/me', authRequired, (req, res) => {
 });
 
 // PUT /api/auth/avatar  — upload a profile picture as a base64 data URL
-router.put('/avatar', authRequired, (req, res) => {
+router.put('/avatar', avatarLimiter, authRequired, (req, res) => {
   const image = String(req.body?.image || '');
   const m = image.match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/);
   if (!m) {

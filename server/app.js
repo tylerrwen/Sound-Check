@@ -33,4 +33,17 @@ app.get(/^(?!\/api\/).*/, (req, res) => {
   res.sendFile(join(publicDir, 'index.html'));
 });
 
+// Central error handler — returns clean JSON instead of leaking HTML/stacks.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Payload too large.' });
+  }
+  if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({ error: 'Invalid JSON in request body.' });
+  }
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong.' });
+});
+
 export default app;

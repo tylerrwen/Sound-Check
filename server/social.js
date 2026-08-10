@@ -1,8 +1,12 @@
 import { Router } from 'express';
 import db from './db.js';
 import { authRequired, authOptional } from './auth.js';
+import { rateLimit } from './rateLimit.js';
 
 const router = Router();
+
+// Guard against comment flooding (per IP).
+const commentLimiter = rateLimit({ windowMs: 5 * 60 * 1000, max: 20, message: "You're commenting too fast. Please slow down a moment." });
 
 // Follower / following totals for a user.
 export function counts(userId) {
@@ -134,7 +138,7 @@ router.get('/entries/:id/comments', (req, res) => {
 });
 
 // POST /api/entries/:id/comments  — add a comment
-router.post('/entries/:id/comments', authRequired, (req, res) => {
+router.post('/entries/:id/comments', commentLimiter, authRequired, (req, res) => {
   const entry = db.prepare('SELECT id FROM entries WHERE id = ?').get(req.params.id);
   if (!entry) return res.status(404).json({ error: 'Rating not found.' });
   const body = String(req.body?.body || '').trim().slice(0, 2000);
