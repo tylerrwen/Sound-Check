@@ -127,6 +127,28 @@ router.delete('/entries/:id', authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
+// GET /api/items/:source_id  — aggregate rating + every user's review for one
+// album or track (public). Reviews-with-text float to the top.
+router.get('/items/:source_id', authOptional, (req, res) => {
+  const source_id = req.params.source_id;
+  const agg = db
+    .prepare('SELECT COUNT(*) AS n, AVG(rating) AS avg FROM entries WHERE source_id = ?')
+    .get(source_id);
+  const entries = db
+    .prepare(
+      `SELECT e.*, u.username, u.avatar_url, ${CARD_STAT_COLS}
+         FROM entries e JOIN users u ON u.id = e.user_id
+        WHERE e.source_id = @sid
+        ORDER BY (e.review <> '') DESC, e.updated_at DESC`
+    )
+    .all({ sid: source_id, viewer: req.user?.id ?? 0 });
+  res.json({
+    average: agg.n ? Math.round(agg.avg * 100) / 100 : null,
+    count: agg.n,
+    entries,
+  });
+});
+
 // GET /api/favorites  — the signed-in user's own top-5 lists
 router.get('/favorites', authRequired, (req, res) => {
   res.json({ favorites: getFavorites(req.user.id) });
@@ -216,11 +238,28 @@ router.get('/users/:username', authOptional, (req, res) => {
       `SELECT e.*, ${CARD_STAT_COLS} FROM entries e WHERE e.user_id = @uid ORDER BY e.updated_at DESC`
     )
     .all({ uid: user.id, viewer: req.user?.id ?? 0 });
+
+  // Comments this user has left, with the rating they belong to for context.
+  const comments = db
+    .prepare(
+      `SELECT c.id, c.body, c.created_at,
+              e.source_id, e.item_type, e.title, e.artist, e.image_url,
+              eu.username AS entry_username
+         FROM comments c
+         JOIN entries e ON e.id = c.entry_id
+         JOIN users eu ON eu.id = e.user_id
+        WHERE c.user_id = ?
+        ORDER BY c.created_at DESC
+        LIMIT 30`
+    )
+    .all(user.id);
+
   res.json({
     user,
     entries: rows,
     stats: stats(rows),
     favorites: getFavorites(user.id),
+    comments,
     ...counts(user.id),
     isFollowing: isFollowing(req.user?.id, user.id),
     isMe: req.user?.id === user.id,

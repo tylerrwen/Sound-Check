@@ -11,7 +11,9 @@
   <header class="topbar">
     <a class="brand" href="#/feed">♫ Sound-Check</a>
     <form class="search-form" id="search-form" autocomplete="off">
-      <input type="search" id="search-input" placeholder="Search an artist…" />
+      <input type="search" id="search-input" placeholder="Search an artist…"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-suggest" />
+      <div class="search-suggest" id="search-suggest" role="listbox" hidden></div>
     </form>
     <nav class="nav" id="nav"><!-- filled by app.js --></nav>
   </header>

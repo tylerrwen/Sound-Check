@@ -371,6 +371,50 @@ function entryCard(e) {
     </div>`;
 }
 
+// One community review on an album/track page: who, their stars, text, like/comment.
+function reviewRow(e) {
+  return `
+    <div class="review-row">
+      <a class="review-av" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-sm')}</a>
+      <div class="review-main">
+        <div class="review-head">
+          <a class="review-user" href="#/u/${esc(e.username)}">@${esc(e.username)}</a>
+          ${starHtml(e.rating)}
+        </div>
+        ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
+        <div class="card-foot">
+          <button class="like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" title="Like this rating">
+            <span class="heart">♥</span> <span class="like-n">${e.like_count || 0}</span>
+          </button>
+          <button class="cmt-btn" data-cmt='${esc(JSON.stringify({ id: e.id, title: e.title, artist: e.artist }))}' title="Comments">
+            <span class="bubble">💬</span> <span class="cmt-n">${e.comment_count || 0}</span>
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+// One of a user's comments, shown on their profile with the item it was left on.
+function profileCommentRow(c) {
+  const isAlbum = c.item_type === 'album';
+  const ctx = `<b>${esc(c.title)}</b> · ${esc(c.artist)}`;
+  return `
+    <div class="pcmt-row">
+      ${
+        isAlbum
+          ? `<a href="#/album/${esc(idFromSource(c.source_id))}">${cover(c.image_url, 'pcmt-cover', '♫')}</a>`
+          : cover(c.image_url, 'pcmt-cover', '♪')
+      }
+      <div class="pcmt-main">
+        <div class="pcmt-ctx">on ${
+          isAlbum ? `<a href="#/album/${esc(idFromSource(c.source_id))}">${ctx}</a>` : ctx
+        }${c.entry_username ? ` <span class="muted">— ${esc(c.entry_username)}'s rating</span>` : ''}</div>
+        <div class="pcmt-text">“${esc(c.body)}”</div>
+        <div class="muted pcmt-time">${esc(String(c.created_at).slice(0, 10))}</div>
+      </div>
+    </div>`;
+}
+
 // Wire the heart buttons on entry cards (feed + profiles).
 function wireLikes() {
   viewEl.querySelectorAll('[data-like]').forEach((b) => {
@@ -593,6 +637,12 @@ async function renderAlbum(id) {
   }
   const myAlbum = myMap[album.source_id];
 
+  // Aggregate rating + community reviews for this album.
+  let summary = { average: null, count: 0, entries: [] };
+  try {
+    summary = await api(`/items/${encodeURIComponent(album.source_id)}`);
+  } catch {}
+
   viewEl.innerHTML = `
     <div class="album-head">
       ${cover(album.image_url).replace('class="cover"', 'style="width:240px;height:240px;border-radius:12px;object-fit:cover" class="cover"')}
@@ -604,6 +654,12 @@ async function renderAlbum(id) {
             ? `<a class="artist-link" href="#/artist/${esc(album.artist_id)}">${esc(album.artist)}</a>`
             : esc(album.artist)
         }${album.release_date ? ` · ${esc(album.release_date)}` : ''}</div>
+        ${
+          summary.count
+            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${summary.average}</b>
+                 <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
+            : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
+        }
         ${album.genre ? `<div class="muted" style="margin-top:6px">${esc(album.genre)}</div>` : ''}
         <div class="hero-actions btn-row">
           <button class="btn btn-accent" id="rate-album">
@@ -631,6 +687,13 @@ async function renderAlbum(id) {
             })
             .join('')}</div>`
         : `<div class="center-note">No track listing available for this album.</div>`
+    }
+
+    <div class="section-title">Community reviews</div>
+    ${
+      summary.entries.length
+        ? `<div class="review-list">${summary.entries.map(reviewRow).join('')}</div>`
+        : `<div class="center-note">No ratings yet — rate this album to start the conversation.</div>`
     }`;
 
   document.getElementById('rate-album').onclick = () => openRateModal(album);
@@ -641,6 +704,8 @@ async function renderAlbum(id) {
       openRateModal(t);
     };
   });
+  wireLikes();
+  wireComments();
 }
 
 async function renderProfile(username) {
@@ -695,6 +760,17 @@ async function renderProfile(username) {
       entries.length
         ? `<div class="grid">${entries.map(entryCard).join('')}</div>`
         : `<div class="center-note">No ratings yet. Search for an artist to get started.</div>`
+    }
+
+    ${
+      (data.comments && data.comments.length) || isMe
+        ? `<div class="section-title">${isMe ? 'Your comments' : 'Comments'}</div>
+           ${
+             data.comments && data.comments.length
+               ? `<div class="pcmt-list">${data.comments.map(profileCommentRow).join('')}</div>`
+               : `<div class="center-note">No comments yet.</div>`
+           }`
+        : ''
     }`;
   wireCards();
   wireLikes();
@@ -1042,9 +1118,113 @@ async function route() {
   }
 }
 
+// ---------- Search autocomplete ----------
+// Live artist suggestions under the search bar (debounced; click or ↑/↓+Enter).
+function initSearchAutocomplete() {
+  const input = document.getElementById('search-input');
+  const box = document.getElementById('search-suggest');
+  if (!input || !box) return;
+
+  let items = [];   // current suggestion artists
+  let active = -1;  // highlighted row (−1 = none)
+  let seq = 0;      // request counter, so stale responses are ignored
+  let timer = null;
+
+  const close = () => {
+    box.hidden = true;
+    box.innerHTML = '';
+    items = [];
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+  };
+
+  const go = (artist) => {
+    close();
+    input.blur();
+    location.hash = `#/artist/${artist.id}`;
+  };
+
+  function render() {
+    if (!items.length) return close();
+    box.innerHTML = items
+      .map(
+        (a, i) => `
+        <div class="suggest-item ${i === active ? 'active' : ''}" data-i="${i}" role="option" aria-selected="${i === active}">
+          ${cover(a.image_url, 'suggest-img', '🎤')}
+          <div class="suggest-meta">
+            <div class="suggest-name">${esc(a.name)}</div>
+            <div class="suggest-sub">${a.nb_album != null ? `${a.nb_album} release${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
+          </div>
+        </div>`
+      )
+      .join('');
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    box.querySelectorAll('.suggest-item').forEach((el) => {
+      // mousedown fires before the input's blur, so the click isn't lost.
+      el.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        go(items[+el.dataset.i]);
+      });
+    });
+  }
+
+  function setActive(next) {
+    if (!items.length) return;
+    active = (next + items.length) % items.length;
+    box.querySelectorAll('.suggest-item').forEach((el, i) => {
+      const on = i === active;
+      el.classList.toggle('active', on);
+      el.setAttribute('aria-selected', on);
+    });
+  }
+
+  async function fetchSuggest(q) {
+    const mine = ++seq;
+    try {
+      const data = await api(`/search?q=${encodeURIComponent(q)}`);
+      if (mine !== seq || input.value.trim() !== q) return; // superseded
+      items = (data.artists || []).slice(0, 6);
+      active = -1;
+      render();
+    } catch {
+      /* ignore transient errors in the dropdown */
+    }
+  }
+
+  input.addEventListener('input', () => {
+    const q = input.value.trim();
+    clearTimeout(timer);
+    if (q.length < 2) return close();
+    timer = setTimeout(() => fetchSuggest(q), 200);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (box.hidden) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(active + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
+    else if (e.key === 'Enter' && active >= 0 && items[active]) { e.preventDefault(); go(items[active]); }
+    else if (e.key === 'Escape') { close(); }
+  });
+
+  input.addEventListener('focus', () => {
+    if (items.length) { box.hidden = false; input.setAttribute('aria-expanded', 'true'); }
+  });
+
+  // Close when clicking outside the search area.
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.search-form')) close();
+  });
+
+  return close;
+}
+
 // ---------- Boot ----------
+const closeSuggest = initSearchAutocomplete();
+
 document.getElementById('search-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (closeSuggest) closeSuggest();
   const q = document.getElementById('search-input').value.trim();
   if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
 });
