@@ -16,8 +16,8 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   discography, open an album to see its tracks.
 - **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
   One rating per item; re-rating updates it in place.
-- **Album pages** — each album shows its average user rating and a "Community reviews" list of
-  everyone's ratings, review text, and likes/comments.
+- **Album & track pages** — each album and each song has its own page showing the average user
+  rating and a "Community reviews" list of everyone's ratings, review text, and likes/comments.
 - **Profiles** — every user has a public page with their log, stats (count, average score,
   albums vs. tracks, favorites), and the comments they've left around the site.
 - **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
@@ -78,6 +78,7 @@ sound-check-web/
 | GET    | `/api/search?q=`              | –    | Search artists                   |
 | GET    | `/api/artists/:id/albums`     | –    | An artist's discography          |
 | GET    | `/api/albums/:id`             | –    | Album details + track listing    |
+| GET    | `/api/tracks/:id`             | –    | Track details + album/artist context |
 | GET    | `/api/items/:source_id`       | –    | Avg rating + all reviews for item |
 | GET    | `/api/entries`                | ✓    | Your log + stats                 |
 | POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |

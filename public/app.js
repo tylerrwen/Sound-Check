@@ -396,19 +396,17 @@ function reviewRow(e) {
 
 // One of a user's comments, shown on their profile with the item it was left on.
 function profileCommentRow(c) {
-  const isAlbum = c.item_type === 'album';
+  const kind = c.item_type === 'album' ? 'album' : 'track';
+  const href = `#/${kind}/${esc(idFromSource(c.source_id))}`;
+  const icon = c.item_type === 'album' ? '♫' : '♪';
   const ctx = `<b>${esc(c.title)}</b> · ${esc(c.artist)}`;
   return `
     <div class="pcmt-row">
-      ${
-        isAlbum
-          ? `<a href="#/album/${esc(idFromSource(c.source_id))}">${cover(c.image_url, 'pcmt-cover', '♫')}</a>`
-          : cover(c.image_url, 'pcmt-cover', '♪')
-      }
+      <a href="${href}">${cover(c.image_url, 'pcmt-cover', icon)}</a>
       <div class="pcmt-main">
-        <div class="pcmt-ctx">on ${
-          isAlbum ? `<a href="#/album/${esc(idFromSource(c.source_id))}">${ctx}</a>` : ctx
-        }${c.entry_username ? ` <span class="muted">— ${esc(c.entry_username)}'s rating</span>` : ''}</div>
+        <div class="pcmt-ctx">on <a href="${href}">${ctx}</a>${
+          c.entry_username ? ` <span class="muted">— ${esc(c.entry_username)}'s rating</span>` : ''
+        }</div>
         <div class="pcmt-text">“${esc(c.body)}”</div>
         <div class="muted pcmt-time">${esc(String(c.created_at).slice(0, 10))}</div>
       </div>
@@ -703,7 +701,84 @@ async function renderAlbum(id) {
       e.stopPropagation();
       openRateModal(t);
     };
+    // Clicking the row (but not the Rate button) opens the track's page.
+    row.onclick = () => (location.hash = `#/track/${idFromSource(t.source_id)}`);
   });
+  wireLikes();
+  wireComments();
+}
+
+async function renderTrack(id) {
+  loading();
+  let track;
+  try {
+    ({ track } = await api(`/tracks/${encodeURIComponent(id)}`));
+  } catch (err) {
+    viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+    return;
+  }
+
+  // The signed-in user's own rating, if any.
+  let mine = null;
+  if (state.user) {
+    try {
+      mine = (await api(`/entries/by-source/${encodeURIComponent(track.source_id)}`)).entry;
+    } catch {}
+  }
+
+  // Aggregate rating + community reviews for this track.
+  let summary = { average: null, count: 0, entries: [] };
+  try {
+    summary = await api(`/items/${encodeURIComponent(track.source_id)}`);
+  } catch {}
+
+  const dur = track.duration_ms
+    ? `${Math.floor(track.duration_ms / 60000)}:${String(Math.floor((track.duration_ms % 60000) / 1000)).padStart(2, '0')}`
+    : '';
+
+  viewEl.innerHTML = `
+    <div class="album-head">
+      ${cover(track.image_url, '', '♪').replace('class="cover"', 'style="width:240px;height:240px;border-radius:12px;object-fit:cover" class="cover"')}
+      <div class="info">
+        <div class="badge">track</div>
+        <h1>${esc(track.title)}</h1>
+        <div class="by">${
+          track.artist_id
+            ? `<a class="artist-link" href="#/artist/${esc(track.artist_id)}">${esc(track.artist)}</a>`
+            : esc(track.artist)
+        }${dur ? ` · ${dur}` : ''}</div>
+        ${
+          track.album
+            ? `<div class="muted" style="margin-top:6px">from ${
+                track.album_id
+                  ? `<a class="artist-link" href="#/album/${esc(track.album_id)}">${esc(track.album)}</a>`
+                  : esc(track.album)
+              }</div>`
+            : ''
+        }
+        ${
+          summary.count
+            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${summary.average}</b>
+                 <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
+            : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
+        }
+        <div class="hero-actions btn-row">
+          <button class="btn btn-accent" id="rate-track-btn">
+            ${mine ? `Your rating: ${mine.rating}★ — Edit` : 'Rate this track'}
+          </button>
+          ${track.album_id ? `<a class="btn" href="#/album/${esc(track.album_id)}">View album</a>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">Community reviews</div>
+    ${
+      summary.entries.length
+        ? `<div class="review-list">${summary.entries.map(reviewRow).join('')}</div>`
+        : `<div class="center-note">No ratings yet — rate this track to start the conversation.</div>`
+    }`;
+
+  document.getElementById('rate-track-btn').onclick = () => openRateModal(track);
   wireLikes();
   wireComments();
 }
@@ -818,8 +893,8 @@ async function renderProfile(username) {
   viewEl.querySelectorAll('[data-fav-open]').forEach((el) => {
     el.onclick = () => {
       const f = JSON.parse(el.dataset.favOpen);
-      if (el.dataset.type === 'album') location.hash = `#/album/${idFromSource(f.source_id)}`;
-      else openRateModal({ ...f, item_type: 'track' });
+      const kind = el.dataset.type === 'album' ? 'album' : 'track';
+      location.hash = `#/${kind}/${idFromSource(f.source_id)}`;
     };
   });
 }
@@ -1091,7 +1166,7 @@ function wireCards() {
       if (e.target.closest('a')) return; // let inner links work
       const [type, id] = el.dataset.open.split(':');
       if (type === 'album') location.hash = `#/album/${id}`;
-      else toast('Open the album to rate individual tracks.');
+      else if (type === 'track') location.hash = `#/track/${id}`;
     };
   });
 }
@@ -1105,6 +1180,7 @@ async function route() {
     if (path === 'search') return renderSearch(decodeURIComponent(arg || ''));
     if (path === 'artist') return renderArtist(arg);
     if (path === 'album') return renderAlbum(arg);
+    if (path === 'track') return renderTrack(arg);
     if (path === 'me') return renderProfile(null);
     if (path === 'u') {
       const uname = decodeURIComponent(arg || '');

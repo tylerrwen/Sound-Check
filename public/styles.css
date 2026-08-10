@@ -207,9 +207,11 @@ button { font-family: inherit; cursor: pointer; }
 .track-row {
   display: flex; align-items: center; gap: 14px;
   padding: 11px 16px; border-bottom: 1px solid var(--line);
+  cursor: pointer;
 }
 .track-row:last-child { border-bottom: none; }
 .track-row:hover { background: var(--bg-elev); }
+.track-row:hover .tname { color: var(--accent); }
 .track-row .num { width: 22px; color: var(--text-faint); font-size: 13px; text-align: right; }
 .track-row .tname { flex: 1; font-weight: 500; }
 .track-row .yourrating { font-size: 13px; color: var(--star); }

@@ -4,10 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const dataDir = join(__dirname, '..', 'data');
-mkdirSync(dataDir, { recursive: true });
 
-const db = new Database(join(dataDir, 'sound-check.db'));
+// SC_DB_PATH lets tests point at a throwaway database instead of the real one.
+const dbPath = process.env.SC_DB_PATH || join(__dirname, '..', 'data', 'sound-check.db');
+mkdirSync(dirname(dbPath), { recursive: true });
+
+const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 

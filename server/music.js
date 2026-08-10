@@ -98,4 +98,20 @@ router.get('/albums/:id', async (req, res) => {
   }
 });
 
+// GET /api/tracks/:id  — a single track with its album/artist context
+router.get('/tracks/:id', async (req, res) => {
+  try {
+    const t = await dz(`/track/${encodeURIComponent(req.params.id)}`);
+    const album = t.album || null;
+    const track = normalizeTrack(t, album);
+    track.release_date = t.release_date || album?.release_date || null;
+    track.artist_id =
+      t.artist?.id != null ? String(t.artist.id) : album?.artist?.id != null ? String(album.artist.id) : null;
+    track.album_id = album?.id != null ? String(album.id) : null;
+    res.json({ track });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 export default router;

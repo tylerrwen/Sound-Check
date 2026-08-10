@@ -11,7 +11,8 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-insecure-secret';
 const TOKEN_TTL = '30d';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-export const avatarsDir = join(__dirname, '..', 'data', 'avatars');
+// SC_AVATARS_DIR lets tests write uploads to a throwaway directory.
+export const avatarsDir = process.env.SC_AVATARS_DIR || join(__dirname, '..', 'data', 'avatars');
 mkdirSync(avatarsDir, { recursive: true });
 
 const MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp' };
