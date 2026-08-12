@@ -1,12 +1,15 @@
 # ♫ Sound-Check
 
-A **Letterboxd for music** — search real artists, browse their albums and tracks, then
+A **social music diary** — search real artists, browse their albums and tracks, then
 rate (½–5 stars), review, favorite, and log what you've been listening to. Every rating
 shows up on your profile and in a shared activity feed.
 
 Built with a Node/Express + SQLite backend and a dependency-free vanilla-JS frontend.
 Music data comes from the free [Deezer public API](https://developers.deezer.com/api)
 (full discographies, cover art — no API key or account required).
+
+> **▶ View it in your browser:** after the [setup below](#getting-started), open
+> **<http://localhost:3000>** — that's the whole app.
 
 ## Features
 
@@ -37,7 +40,7 @@ cp .env.example .env   # (Windows: copy .env.example .env)  — a .env is alread
 npm start
 ```
 
-Then open **http://localhost:3000**.
+Then open **[http://localhost:3000](http://localhost:3000)**.
 
 Use `npm run dev` to auto-restart on file changes.
 
@@ -66,7 +69,7 @@ sound-check-web/
 │  └─ entries.js   ratings CRUD, feed, and public profiles
 ├─ public/
 │  ├─ index.html   app shell
-│  ├─ styles.css   dark, Letterboxd-inspired theme
+│  ├─ styles.css   dark, music-first theme
 │  └─ app.js       the whole single-page app (router, views, rating modal)
 └─ data/           SQLite database (created on first run, git-ignored)
 ```

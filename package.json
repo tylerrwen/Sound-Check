@@ -1,7 +1,7 @@
 {
   "name": "sound-check-web",
   "version": "1.0.0",
-  "description": "A Letterboxd for music — rate and review songs and albums.",
+  "description": "A social music diary — rate and review songs and albums.",
   "type": "module",
   "main": "server/index.js",
   "scripts": {

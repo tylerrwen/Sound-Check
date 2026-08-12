@@ -9,6 +9,30 @@ const navEl = document.getElementById('nav');
 const modalRoot = document.getElementById('modal-root');
 const toastEl = document.getElementById('toast');
 
+// ---------- Theme (light / dark) ----------
+// The inline script in index.html sets the initial data-theme before paint;
+// here we keep localStorage + the toggle button icon in sync.
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+function syncThemeButton() {
+  const btn = document.getElementById('theme-toggle');
+  if (!btn) return;
+  const dark = currentTheme() === 'dark';
+  btn.textContent = dark ? '☀' : '☾';
+  const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('sc_theme', theme);
+  syncThemeButton();
+}
+function toggleTheme() {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+}
+
 // ---------- API ----------
 async function api(path, { method = 'GET', body } = {}) {
   const headers = {};
@@ -145,19 +169,26 @@ function logout() {
   location.hash = '#/feed';
 }
 
+const themeBtnHtml = `<button id="theme-toggle" class="nav-icon" type="button">☀</button>`;
+
 function renderNav() {
   if (state.user) {
     navEl.innerHTML = `
       <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
       <a href="#/feed">Feed</a>
       <a class="nav-notif" href="#/notifications" title="Notifications">🔔<span class="notif-badge" hidden>0</span></a>
+      ${themeBtnHtml}
       <button id="logout-btn">Log out</button>`;
     document.getElementById('logout-btn').onclick = logout;
   } else {
     navEl.innerHTML = `
-      <a href="#/feed">Feed</a>
+      <a href="#/feed/everyone">Feed</a>
+      ${themeBtnHtml}
       <a class="btn-primary" href="#/login">Sign in</a>`;
   }
+  const tt = document.getElementById('theme-toggle');
+  if (tt) tt.onclick = toggleTheme;
+  syncThemeButton();
 }
 
 // Set the nav's unread-notifications badge to a specific count.
@@ -428,7 +459,93 @@ async function openRateModal(item) {
 }
 
 // ---------- Views ----------
+
+// A compact, non-interactive rating card for the marketing landing page.
+function landingCard(e) {
+  const icon = e.item_type === 'track' ? '♪' : '♫';
+  return `
+    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
+      ${cover(e.image_url, '', icon)}
+      <div class="meta">
+        <div class="title">${esc(e.title)}</div>
+        <div class="sub">${esc(e.artist)}</div>
+        <div class="row">
+          ${starHtml(e.rating)}
+          ${e.username ? `<span class="badge badge-user">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</span>` : ''}
+        </div>
+      </div>
+    </div>`;
+}
+
+// The logged-out home page: pitches the product and points to sign-up.
+async function renderLanding() {
+  // Best-effort: a few recent ratings as live social proof.
+  let recent = [];
+  try {
+    const { entries } = await api('/feed?scope=everyone');
+    recent = (entries || []).slice(0, 6);
+  } catch { /* landing still works without it */ }
+
+  const features = [
+    ['🔎', 'Real music catalog', 'Search real artists and dig through their full discography — albums down to individual tracks.'],
+    ['★', 'Rate in half-stars', 'Give anything ½ to 5 stars, write a review, mark favorites, and log the date you listened.'],
+    ['🏆', 'Your Top 5s', 'Rank your five favorite albums and five favorite songs — they headline your profile.'],
+    ['📈', 'Community scores', 'Every album and track gets its own page with an average rating and everyone’s reviews.'],
+    ['👥', 'Follow & react', 'Follow other listeners, like and comment on ratings, and get notified when they react to yours.'],
+    ['🎧', 'A living feed', 'See the latest ratings from the whole community — or just the people you follow.'],
+  ];
+
+  viewEl.innerHTML = `
+    <section class="landing-hero">
+      <div class="lh-eyebrow">♫ SOUND-CHECK</div>
+      <h1 class="lh-title">Every album you love,<br><span class="grad">rated and remembered.</span></h1>
+      <p class="lh-sub">Your social music diary. Rate albums and songs, write reviews, build your
+        top 5s, and follow friends to see what they’re listening to.</p>
+      <div class="lh-cta">
+        <a class="btn btn-accent btn-lg" href="#/login">Create your free account</a>
+        <a class="btn btn-lg" href="#/feed/everyone">Browse the feed →</a>
+      </div>
+      <div class="lh-note muted">Free · No music subscription needed · Powered by the Deezer catalog</div>
+    </section>
+
+    <div class="section-title">Why Sound-Check</div>
+    <div class="feature-grid">
+      ${features
+        .map(
+          ([icon, title, desc]) => `
+        <div class="feature-card">
+          <div class="feature-icon">${icon}</div>
+          <div class="feature-t">${title}</div>
+          <div class="feature-d">${desc}</div>
+        </div>`
+        )
+        .join('')}
+    </div>
+
+    ${
+      recent.length
+        ? `<div class="landing-activity-head">
+             <div class="section-title" style="margin:0;border:0;padding:0">Fresh from the community</div>
+             <a class="muted see-all" href="#/feed/everyone">See all →</a>
+           </div>
+           <div class="grid">${recent.map(landingCard).join('')}</div>`
+        : ''
+    }
+
+    <section class="cta-band">
+      <h2>Start your music diary today.</h2>
+      <p>Turn what you listen to into a collection worth showing off.</p>
+      <a class="btn btn-accent btn-lg" href="#/login">Create your account</a>
+    </section>`;
+
+  wireCards();
+}
+
 async function renderFeed(scope) {
+  // Logged-out visitors landing on the home page get the marketing page instead
+  // of an empty feed. They can still reach the real feed via #/feed/everyone.
+  if (!scope && !state.user) return renderLanding();
+
   // Default to a personalized feed when signed in, otherwise everyone's.
   const resolved = scope === 'following' || scope === 'everyone'
     ? scope
@@ -719,6 +836,7 @@ async function renderArtist(id) {
       <div>
         <h1>${esc(name)}</h1>
         <div class="muted">${albums.length} release${albums.length === 1 ? '' : 's'}</div>
+        ${artist?.description ? `<div class="hero-desc">${esc(artist.description)}</div>` : ''}
       </div>
     </div>
     <div class="section-title">Discography</div>
@@ -784,13 +902,13 @@ async function renderAlbum(id) {
             : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
         }
         ${album.genre ? `<div class="muted" style="margin-top:6px">${esc(album.genre)}</div>` : ''}
+        ${album.description ? `<div class="hero-desc">${esc(album.description)}</div>` : ''}
         <div class="hero-actions btn-row">
           <button class="btn btn-accent" id="rate-album">
             ${myAlbum ? `Your rating: ${myAlbum.rating}★ — Edit` : 'Rate this album'}
           </button>
           <a class="btn" href="#/artist/${esc(album.artist_id)}">More by artist</a>
         </div>
-        ${album.description ? `<div class="desc">${esc(album.description)}</div>` : ''}
       </div>
     </div>
 
@@ -881,6 +999,7 @@ async function renderTrack(id) {
               }</div>`
             : ''
         }
+        ${track.description ? `<div class="hero-desc">${esc(track.description)}</div>` : ''}
         ${
           summary.count
             ? `<div class="avg-rating">${starHtml(summary.average)} <b>${summary.average}</b>
@@ -1222,6 +1341,72 @@ function openFavoritesEditor(item_type, current, candidates) {
   draw();
 }
 
+// ---------- Google sign-in ----------
+// undefined = not yet fetched, null = unavailable, string = the OAuth client id.
+let _googleClientId;
+async function getGoogleClientId() {
+  if (_googleClientId !== undefined) return _googleClientId;
+  try {
+    const { googleClientId } = await api('/auth/config');
+    _googleClientId = googleClientId || null;
+  } catch {
+    _googleClientId = null;
+  }
+  return _googleClientId;
+}
+
+// Load Google's Identity Services script once, on demand.
+let _gisPromise;
+function loadGis() {
+  if (_gisPromise) return _gisPromise;
+  _gisPromise = new Promise((resolve, reject) => {
+    if (window.google?.accounts?.id) return resolve();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.defer = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Could not load Google sign-in.'));
+    document.head.appendChild(s);
+  });
+  return _gisPromise;
+}
+
+async function handleGoogleCredential(response) {
+  const errEl = document.getElementById('auth-err');
+  try {
+    const res = await api('/auth/google', { method: 'POST', body: { credential: response.credential } });
+    setSession(res.token, res.user);
+    toast(`Welcome, ${res.user.username}!`);
+    location.hash = '#/me';
+  } catch (err) {
+    if (errEl) errEl.textContent = err.message;
+  }
+}
+
+// Render the "Continue with Google" button into #gbtn, if the server has it configured.
+async function mountGoogleButton() {
+  const clientId = await getGoogleClientId();
+  const holder = document.getElementById('google-slot');
+  if (!clientId || !holder) return;
+  try {
+    await loadGis();
+  } catch {
+    return; // script blocked / offline — silently omit the button
+  }
+  const target = document.getElementById('gbtn');
+  if (!target) return; // view was re-rendered while awaiting
+  google.accounts.id.initialize({ client_id: clientId, callback: handleGoogleCredential });
+  google.accounts.id.renderButton(target, {
+    theme: currentTheme() === 'dark' ? 'filled_black' : 'outline',
+    size: 'large',
+    text: 'continue_with',
+    shape: 'pill',
+    width: 320,
+  });
+  holder.hidden = false;
+}
+
 function renderLogin() {
   let mode = 'login';
   const draw = () => {
@@ -1240,14 +1425,38 @@ function renderLogin() {
                  <div class="field"><label>Email</label><input id="f-email" type="email" autocomplete="email" /></div>`
               : `<div class="field"><label>Username or email</label><input id="f-login" autocomplete="username" /></div>`
           }
-          <div class="field"><label>Password</label><input id="f-password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" /></div>
+          <div class="field">
+            <label>Password</label>
+            <div class="pw-wrap">
+              <input id="f-password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
+              <button type="button" class="pw-toggle" id="pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+          </div>
           <button class="btn btn-accent" style="width:100%" type="submit">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
         </form>
+        <div class="google-slot" id="google-slot" hidden>
+          <div class="or-divider"><span>or</span></div>
+          <div id="gbtn"></div>
+        </div>
       </div>`;
 
     viewEl.querySelectorAll('.tabs button').forEach((b) => {
       b.onclick = () => { mode = b.dataset.m; draw(); };
     });
+
+    // Show/hide the password.
+    const pwInput = document.getElementById('f-password');
+    const pwToggle = document.getElementById('pw-toggle');
+    pwToggle.onclick = () => {
+      const show = pwInput.type === 'password';
+      pwInput.type = show ? 'text' : 'password';
+      pwToggle.textContent = show ? 'Hide' : 'Show';
+      pwToggle.setAttribute('aria-pressed', String(show));
+      pwToggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      pwInput.focus();
+    };
+
+    mountGoogleButton();
 
     document.getElementById('auth-form').onsubmit = async (e) => {
       e.preventDefault();

@@ -56,6 +56,20 @@ function publicUser(user) {
   };
 }
 
+// Derive a valid, unique username from a Google display name / email.
+function uniqueUsername(seed) {
+  let base = String(seed || '').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 18);
+  if (base.length < 3) base = `${base}user`.slice(0, 18);
+  let name = base;
+  let i = 0;
+  while (db.prepare('SELECT 1 FROM users WHERE username = ?').get(name)) {
+    i += 1;
+    const suffix = String(i);
+    name = base.slice(0, 20 - suffix.length) + suffix;
+  }
+  return name;
+}
+
 // Middleware: attaches req.user if a valid Bearer token is present.
 export function authRequired(req, res, next) {
   const header = req.headers.authorization || '';
@@ -116,9 +130,69 @@ router.post('/login', loginLimiter, (req, res) => {
   const user = db
     .prepare('SELECT * FROM users WHERE lower(username) = ? OR email = ?')
     .get(login, login);
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+  if (!user || !user.password_hash || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Incorrect username/email or password.' });
   }
+  res.json({ token: sign(user), user: publicUser(user) });
+});
+
+// GET /api/auth/config  — public client config (whether Google sign-in is available)
+router.get('/config', (req, res) => {
+  res.json({ googleClientId: process.env.GOOGLE_CLIENT_ID || null });
+});
+
+// POST /api/auth/google  — sign in / register with a Google ID token (credential)
+router.post('/google', loginLimiter, async (req, res) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    return res.status(501).json({ error: 'Google sign-in is not configured on this server.' });
+  }
+  const credential = String(req.body?.credential || '');
+  if (!credential) return res.status(400).json({ error: 'Missing Google credential.' });
+
+  // Verify the ID token with Google, then check it was minted for *our* app.
+  let payload;
+  try {
+    const r = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+    );
+    if (!r.ok) throw new Error('verify failed');
+    payload = await r.json();
+  } catch {
+    return res.status(401).json({ error: 'Could not verify your Google sign-in. Please try again.' });
+  }
+
+  const issOk = payload.iss === 'accounts.google.com' || payload.iss === 'https://accounts.google.com';
+  const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  if (!issOk || payload.aud !== clientId) {
+    return res.status(401).json({ error: 'This Google sign-in could not be validated.' });
+  }
+  if (!payload.sub || !payload.email || !emailVerified) {
+    return res.status(401).json({ error: 'Your Google account has no verified email to sign in with.' });
+  }
+
+  const sub = String(payload.sub);
+  const email = String(payload.email).toLowerCase();
+
+  // Prefer an existing Google-linked account; otherwise link by matching email;
+  // otherwise create a fresh account.
+  let user = db.prepare('SELECT * FROM users WHERE google_sub = ?').get(sub);
+  if (!user) {
+    const byEmail = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (byEmail) {
+      db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').run(sub, byEmail.id);
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(byEmail.id);
+    }
+  }
+  if (!user) {
+    const username = uniqueUsername(payload.name || email.split('@')[0]);
+    const avatar = typeof payload.picture === 'string' ? payload.picture : null;
+    const info = db
+      .prepare('INSERT INTO users (username, email, password_hash, google_sub, avatar_url) VALUES (?, ?, ?, ?, ?)')
+      .run(username, email, '', sub, avatar);
+    user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
+  }
+
   res.json({ token: sign(user), user: publicUser(user) });
 });
 

@@ -107,5 +107,11 @@ const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)
 if (!userCols.includes('avatar_url')) {
   db.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT');
 }
+// Google-linked accounts store the Google "sub" (stable user id) here; they may
+// have an empty password_hash since they never sign in with a password.
+if (!userCols.includes('google_sub')) {
+  db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
+}
 
 export default db;
