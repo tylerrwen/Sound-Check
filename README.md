@@ -19,10 +19,18 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   discography, open an album to see its tracks.
 - **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
   One rating per item; re-rating updates it in place.
+- **Album _and_ song ratings** — rate a whole album _and_ its individual tracks. Each album page
+  shows a signature **"album score vs. track average"** panel — both your own and the community's —
+  so you can see when the songs outshine (or trail) the record as a whole.
 - **Album & track pages** — each album and each song has its own page showing the average user
   rating and a "Community reviews" list of everyone's ratings, review text, and likes/comments.
+- **Lists** — build named collections like _"Top 10 Albums,"_ _"Best of 2026,"_ or
+  _"Albums I Need to Hear."_ Add albums or songs from anywhere (no rating required), reorder ranked
+  lists, and share them from your profile.
+- **Discover** — a recommendations page with what's _trending_, the community's _top rated_, and a
+  personalized _"Recommended for you"_ built from listeners whose taste lines up with yours.
 - **Profiles** — every user has a public page with their log, stats (count, average score,
-  albums vs. tracks, favorites), and the comments they've left around the site.
+  albums vs. tracks, favorites), their lists, and the comments they've left around the site.
 - **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
   you've rated); they headline your profile for everyone to see.
 - **Notifications** — get notified when someone follows you or comments on / likes one of your
@@ -66,7 +74,9 @@ sound-check-web/
 │  ├─ db.js        SQLite schema (users, entries) via better-sqlite3
 │  ├─ auth.js      register / login / me  (JWT + bcrypt)
 │  ├─ music.js     Deezer search: artists → full discography → tracks
-│  └─ entries.js   ratings CRUD, feed, and public profiles
+│  ├─ entries.js   ratings CRUD, batch averages, feed, and public profiles
+│  ├─ lists.js     user-curated lists (create / edit / reorder / share)
+│  └─ discover.js  trending, top-rated, and taste-based recommendations
 ├─ public/
 │  ├─ index.html   app shell
 │  ├─ styles.css   dark, music-first theme
@@ -88,11 +98,20 @@ sound-check-web/
 | GET    | `/api/albums/:id`             | –    | Album details + track listing    |
 | GET    | `/api/tracks/:id`             | –    | Track details + album/artist context |
 | GET    | `/api/items/:source_id`       | –    | Avg rating + all reviews for item |
+| POST   | `/api/items/averages`         | –    | Batch community avg for source_ids |
+| GET    | `/api/discover`               | –    | Trending, top-rated, recommended  |
 | GET    | `/api/entries`                | ✓    | Your log + stats                 |
 | POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |
 | DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
 | GET    | `/api/favorites`              | ✓    | Your top-5 albums & songs        |
 | PUT    | `/api/favorites`              | ✓    | Replace a ranked top-5 list      |
+| GET    | `/api/users/:username/lists`  | –    | A user's lists (with cover previews) |
+| GET    | `/api/lists/:id`              | –    | One list + its items             |
+| POST   | `/api/lists`                  | ✓    | Create a list                    |
+| PUT    | `/api/lists/:id`              | ✓    | Update a list's details / items  |
+| DELETE | `/api/lists/:id`              | ✓    | Delete a list                    |
+| POST   | `/api/lists/:id/items`        | ✓    | Add an item to a list            |
+| DELETE | `/api/lists/:id/items/:itemId`| ✓    | Remove an item from a list       |
 | GET    | `/api/notifications`          | ✓    | Your notifications + unread count |
 | POST   | `/api/notifications/read`     | ✓    | Mark all notifications read       |
 | DELETE | `/api/notifications/:id`      | ✓    | Dismiss one notification          |

@@ -396,6 +396,129 @@ test('item summary averages ratings and floats reviews to the top', async () => 
   assert.equal(summary.body.entries[0].review, 'has text');
 });
 
+// ---------- lists ----------
+test('lists: create, add items, dedupe, remove, reorder, and delete', async () => {
+  const owner = await makeUser();
+  const other = await makeUser();
+
+  // Create a list seeded with one item.
+  const created = await req('POST', '/api/lists', {
+    token: owner.token,
+    body: {
+      title: 'Albums I Need to Hear',
+      description: 'The backlog',
+      items: [{ source_id: 'album:700', item_type: 'album', title: 'A700', artist: 'X' }],
+    },
+  });
+  assert.equal(created.status, 201);
+  const list = created.body.list;
+  assert.equal(list.title, 'Albums I Need to Hear');
+  assert.equal(list.items.length, 1);
+  assert.equal(list.isMine, true);
+
+  // Append another item.
+  const added = await req('POST', `/api/lists/${list.id}/items`, {
+    token: owner.token,
+    body: { source_id: 'album:701', item_type: 'album', title: 'A701', artist: 'Y' },
+  });
+  assert.equal(added.status, 201);
+  assert.equal(added.body.list.items.length, 2);
+
+  // Adding a duplicate source is rejected.
+  const dup = await req('POST', `/api/lists/${list.id}/items`, {
+    token: owner.token,
+    body: { source_id: 'album:700', item_type: 'album', title: 'dup', artist: 'X' },
+  });
+  assert.equal(dup.status, 409);
+
+  // A stranger can't add to or delete someone else's list.
+  const forbiddenAdd = await req('POST', `/api/lists/${list.id}/items`, {
+    token: other.token,
+    body: { source_id: 'album:702', item_type: 'album', title: 'z', artist: 'z' },
+  });
+  assert.equal(forbiddenAdd.status, 403);
+
+  // Reorder via PUT (swap the two items).
+  const reordered = await req('PUT', `/api/lists/${list.id}`, {
+    token: owner.token,
+    body: {
+      title: list.title,
+      items: [
+        { source_id: 'album:701', item_type: 'album', title: 'A701', artist: 'Y' },
+        { source_id: 'album:700', item_type: 'album', title: 'A700', artist: 'X' },
+      ],
+    },
+  });
+  assert.equal(reordered.status, 200);
+  assert.deepEqual(reordered.body.list.items.map((i) => i.source_id), ['album:701', 'album:700']);
+  assert.deepEqual(reordered.body.list.items.map((i) => i.position), [1, 2]);
+
+  // The list shows up (public) on the owner's list index with a cover count.
+  const index = await req('GET', `/api/users/${owner.username}/lists`);
+  assert.equal(index.body.lists.length, 1);
+  assert.equal(index.body.lists[0].count, 2);
+
+  // Remove one item.
+  const firstItemId = reordered.body.list.items[0].id;
+  const removed = await req('DELETE', `/api/lists/${list.id}/items/${firstItemId}`, { token: owner.token });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.list.items.length, 1);
+
+  // Delete the whole list (owner only).
+  const forbiddenDel = await req('DELETE', `/api/lists/${list.id}`, { token: other.token });
+  assert.equal(forbiddenDel.status, 403);
+  const del = await req('DELETE', `/api/lists/${list.id}`, { token: owner.token });
+  assert.equal(del.status, 200);
+  const gone = await req('GET', `/api/lists/${list.id}`);
+  assert.equal(gone.status, 404);
+});
+
+test('lists require a title', async () => {
+  const u = await makeUser();
+  const bad = await req('POST', '/api/lists', { token: u.token, body: { title: '   ' } });
+  assert.equal(bad.status, 400);
+});
+
+// ---------- item averages (album vs. track comparison) ----------
+test('batch averages returns per-source community scores', async () => {
+  const a = await makeUser();
+  const b = await makeUser();
+  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:800', { item_type: 'track', rating: 5 }) });
+  await req('POST', '/api/entries', { token: b.token, body: albumBody('track:800', { item_type: 'track', rating: 4 }) });
+  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:801', { item_type: 'track', rating: 3 }) });
+
+  const res = await req('POST', '/api/items/averages', {
+    body: { source_ids: ['track:800', 'track:801', 'track:does-not-exist'] },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.averages['track:800'].average, 4.5);
+  assert.equal(res.body.averages['track:800'].count, 2);
+  assert.equal(res.body.averages['track:801'].average, 3);
+  assert.equal(res.body.averages['track:does-not-exist'], undefined);
+});
+
+// ---------- discover ----------
+test('discover surfaces trending and recommends from like-minded peers', async () => {
+  const me = await makeUser();
+  const peer = await makeUser();
+
+  // We both love album:600 — that makes `peer` a taste-neighbor of `me`.
+  await req('POST', '/api/entries', { token: me.token, body: albumBody('album:600', { rating: 5 }) });
+  await req('POST', '/api/entries', { token: peer.token, body: albumBody('album:600', { rating: 5 }) });
+  // The peer also loves album:601, which I haven't logged — a recommendation.
+  await req('POST', '/api/entries', { token: peer.token, body: albumBody('album:601', { title: 'Rec Me', rating: 5 }) });
+
+  const disc = await req('GET', '/api/discover', { token: me.token });
+  assert.equal(disc.status, 200);
+  assert.ok(Array.isArray(disc.body.trending));
+  // album:600 has two ratings, so it should trend.
+  assert.ok(disc.body.trending.some((i) => i.source_id === 'album:600'));
+  // album:601 should be recommended to me (peer loved it, I haven't rated it).
+  assert.ok(disc.body.recommended.some((i) => i.source_id === 'album:601'));
+  // I should never be recommended something I already rated.
+  assert.ok(!disc.body.recommended.some((i) => i.source_id === 'album:600'));
+});
+
 // ---------- avatars ----------
 test('avatar upload, serving, validation, and removal', async () => {
   const u = await makeUser();

@@ -149,6 +149,26 @@ router.get('/items/:source_id', authOptional, (req, res) => {
   });
 });
 
+// POST /api/items/averages  — community average + count for a batch of source_ids.
+// Powers the album page's "album score vs. track average" comparison in one round
+// trip instead of one request per track.
+router.post('/items/averages', (req, res) => {
+  const ids = Array.isArray(req.body?.source_ids) ? req.body.source_ids : [];
+  const clean = [...new Set(ids.map((s) => String(s)).filter(Boolean))].slice(0, 100);
+  const averages = {};
+  if (clean.length) {
+    const placeholders = clean.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT source_id, COUNT(*) AS count, ROUND(AVG(rating), 2) AS average
+           FROM entries WHERE source_id IN (${placeholders}) GROUP BY source_id`
+      )
+      .all(...clean);
+    for (const r of rows) averages[r.source_id] = { average: r.average, count: r.count };
+  }
+  res.json({ averages });
+});
+
 // GET /api/favorites  — the signed-in user's own top-5 lists
 router.get('/favorites', authRequired, (req, res) => {
   res.json({ favorites: getFavorites(req.user.id) });

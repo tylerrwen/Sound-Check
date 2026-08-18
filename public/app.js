@@ -175,6 +175,7 @@ function renderNav() {
   if (state.user) {
     navEl.innerHTML = `
       <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
+      <a href="#/discover">Discover</a>
       <a href="#/feed">Feed</a>
       <a class="nav-notif" href="#/notifications" title="Notifications">🔔<span class="notif-badge" hidden>0</span></a>
       ${themeBtnHtml}
@@ -182,6 +183,7 @@ function renderNav() {
     document.getElementById('logout-btn').onclick = logout;
   } else {
     navEl.innerHTML = `
+      <a href="#/discover">Discover</a>
       <a href="#/feed/everyone">Feed</a>
       ${themeBtnHtml}
       <a class="btn-primary" href="#/login">Sign in</a>`;
@@ -864,6 +866,44 @@ function albumCard(a) {
     </div>`;
 }
 
+// A side-by-side "album score vs. track average" panel — the app's signature
+// album/track relationship. Renders nothing when there's no data to compare.
+function takePanel(kicker, albumScore, trackAvg, ratedCount, totalTracks) {
+  if (albumScore == null && trackAvg == null) return '';
+  const col = (label, val, sub) => `
+    <div class="take-col">
+      <div class="take-label">${label}</div>
+      ${
+        val != null
+          ? `<div class="take-val">${starHtml(val)}<span class="take-num">${val}</span></div>`
+          : '<div class="take-val muted take-empty">not yet</div>'
+      }
+      ${sub ? `<div class="muted take-sub">${sub}</div>` : ''}
+    </div>`;
+
+  let delta = '';
+  if (albumScore != null && trackAvg != null) {
+    const d = Math.round((trackAvg - albumScore) * 100) / 100;
+    delta =
+      d === 0
+        ? '<div class="take-delta">The album and its tracks rate exactly the same.</div>'
+        : `<div class="take-delta">${d > 0 ? '▲' : '▼'} The songs ${
+            d > 0 ? 'outshine' : 'trail'
+          } the album as a whole by <b>${Math.abs(d)}★</b>.</div>`;
+  }
+
+  return `
+    <div class="take-panel">
+      <div class="take-kicker">${kicker}</div>
+      <div class="take-cols">
+        ${col('Album score', albumScore, null)}
+        <div class="take-vs">vs</div>
+        ${col('Track average', trackAvg, ratedCount != null && totalTracks ? `${ratedCount} of ${totalTracks} tracks` : null)}
+      </div>
+      ${delta}
+    </div>`;
+}
+
 async function renderAlbum(id) {
   loading();
   const { album, tracks } = await api(`/albums/${encodeURIComponent(id)}`);
@@ -883,6 +923,38 @@ async function renderAlbum(id) {
   try {
     summary = await api(`/items/${encodeURIComponent(album.source_id)}`);
   } catch {}
+
+  // Community averages for every track, in one request — powers the per-track
+  // scores and the album-vs-tracks comparison below.
+  let trackAvgs = {};
+  try {
+    if (tracks.length) {
+      ({ averages: trackAvgs } = await api('/items/averages', {
+        method: 'POST',
+        body: { source_ids: tracks.map((t) => t.source_id) },
+      }));
+    }
+  } catch {}
+
+  // The average of a set of numbers, rounded to 2dp (or null if empty).
+  const meanOf = (nums) =>
+    nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100 : null;
+
+  // Your album score vs. the average of the individual tracks you rated.
+  const myTrackScores = tracks.map((t) => myMap[t.source_id]).filter(Boolean).map((e) => e.rating);
+  const yourTake = state.user
+    ? takePanel('Your take', myAlbum ? myAlbum.rating : null, meanOf(myTrackScores), myTrackScores.length, tracks.length)
+    : '';
+
+  // The community album score vs. the average of its tracks' community scores.
+  const communityTrackScores = tracks.map((t) => trackAvgs[t.source_id]).filter(Boolean).map((a) => a.average);
+  const communityTake = takePanel(
+    'The community',
+    summary.average,
+    meanOf(communityTrackScores),
+    communityTrackScores.length,
+    tracks.length
+  );
 
   viewEl.innerHTML = `
     <div class="album-head">
@@ -907,10 +979,14 @@ async function renderAlbum(id) {
           <button class="btn btn-accent" id="rate-album">
             ${myAlbum ? `Your rating: ${myAlbum.rating}★ — Edit` : 'Rate this album'}
           </button>
+          <button class="btn" id="add-album-list">≡ Add to list</button>
           <a class="btn" href="#/artist/${esc(album.artist_id)}">More by artist</a>
         </div>
       </div>
     </div>
+
+    ${yourTake}
+    ${communityTake}
 
     <div class="section-title">Tracks</div>
     ${
@@ -918,11 +994,13 @@ async function renderAlbum(id) {
         ? `<div class="tracklist">${tracks
             .map((t, i) => {
               const mine = myMap[t.source_id];
+              const ca = trackAvgs[t.source_id];
               return `
               <div class="track-row" data-track='${esc(JSON.stringify(t))}'>
                 <div class="num">${i + 1}</div>
                 <div class="tname">${esc(t.title)}</div>
-                ${mine ? `<div class="yourrating">${'★'.repeat(Math.floor(mine.rating))}${mine.rating % 1 ? '½' : ''}</div>` : ''}
+                ${ca ? `<div class="track-avg" title="${ca.count} community rating${ca.count === 1 ? '' : 's'}">${starHtml(ca.average)}<span class="muted">${ca.average}</span></div>` : ''}
+                ${mine ? `<div class="yourrating" title="Your rating">${'★'.repeat(Math.floor(mine.rating))}${mine.rating % 1 ? '½' : ''}</div>` : ''}
                 <button class="btn btn-sm rate-track">${mine ? 'Edit' : 'Rate'}</button>
               </div>`;
             })
@@ -938,6 +1016,7 @@ async function renderAlbum(id) {
     }`;
 
   document.getElementById('rate-album').onclick = () => openRateModal(album);
+  document.getElementById('add-album-list').onclick = () => openAddToListModal(album);
   viewEl.querySelectorAll('.track-row').forEach((row) => {
     const t = JSON.parse(row.dataset.track);
     row.querySelector('.rate-track').onclick = (e) => {
@@ -1010,6 +1089,7 @@ async function renderTrack(id) {
           <button class="btn btn-accent" id="rate-track-btn">
             ${mine ? `Your rating: ${mine.rating}★ — Edit` : 'Rate this track'}
           </button>
+          <button class="btn" id="add-track-list">≡ Add to list</button>
           ${track.album_id ? `<a class="btn" href="#/album/${esc(track.album_id)}">View album</a>` : ''}
         </div>
       </div>
@@ -1023,6 +1103,7 @@ async function renderTrack(id) {
     }`;
 
   document.getElementById('rate-track-btn').onclick = () => openRateModal(track);
+  document.getElementById('add-track-list').onclick = () => openAddToListModal(track);
   wireLikes();
   wireComments();
 }
@@ -1040,6 +1121,12 @@ async function renderProfile(username) {
   }
   const { user, entries, stats } = data;
   const favs = data.favorites || { albums: [], tracks: [] };
+
+  // Lists live on their own endpoint; a quiet failure just hides the section.
+  let lists = [];
+  try {
+    ({ lists } = await api(`/users/${encodeURIComponent(user.username)}/lists`));
+  } catch {}
 
   viewEl.innerHTML = `
     <div class="section-title">${isMe ? 'Your profile' : `@${esc(user.username)}`}</div>
@@ -1074,6 +1161,8 @@ async function renderProfile(username) {
     ${favSection('★ Top 5 albums', 'album', favs.albums, isMe)}
     ${favSection('★ Top 5 songs', 'track', favs.tracks, isMe)}
 
+    ${listsSection(user.username, lists, isMe)}
+
     <div class="section-title">${isMe ? 'Your log' : 'Their log'}</div>
     ${
       entries.length
@@ -1094,6 +1183,10 @@ async function renderProfile(username) {
   wireCards();
   wireLikes();
   wireComments();
+
+  // Start a new list (own profile only).
+  const newListBtn = document.getElementById('new-list');
+  if (newListBtn) newListBtn.onclick = () => openListEditor(null);
 
   // Avatar controls (own profile only).
   const changeBtn = document.getElementById('avatar-change');
@@ -1341,6 +1434,412 @@ function openFavoritesEditor(item_type, current, candidates) {
   draw();
 }
 
+// ---------- Discover ----------
+
+// A catalog card that also shows the community score (used on the Discover page).
+function discoverCard(e) {
+  const icon = e.item_type === 'track' ? '♪' : '♫';
+  const score =
+    e.average != null
+      ? `<div class="row">${starHtml(e.average)} <b>${e.average}</b>
+           <span class="muted">· ${e.rating_count} rating${e.rating_count === 1 ? '' : 's'}</span></div>`
+      : '';
+  return `
+    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
+      ${cover(e.image_url, '', icon)}
+      <div class="meta">
+        <div class="title">${esc(e.title)}</div>
+        <div class="sub">${esc(e.artist)}</div>
+        ${score}
+      </div>
+    </div>`;
+}
+
+async function renderDiscover() {
+  loading();
+  let data;
+  try {
+    data = await api('/discover');
+  } catch (err) {
+    viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+    return;
+  }
+
+  const shelf = (title, sub, items) =>
+    items && items.length
+      ? `<div class="disc-head">
+           <div class="section-title" style="margin:0;border:0;padding:0">${title}</div>
+           <div class="muted disc-sub">${sub}</div>
+         </div>
+         <div class="grid">${items.map(discoverCard).join('')}</div>`
+      : '';
+
+  const shelves = [
+    state.user
+      ? shelf('Recommended for you', 'Loved by listeners whose taste lines up with yours', data.recommended)
+      : '',
+    shelf('Trending on Sound-Check', 'The most-rated albums and songs right now', data.trending),
+    shelf('Top rated', 'Highest-scoring picks from the community', data.topRated),
+  ].filter(Boolean);
+
+  viewEl.innerHTML = `
+    <div class="section-title">Discover</div>
+    ${
+      shelves.length
+        ? shelves.join('')
+        : `<div class="center-note">
+             <h2>Nothing to discover yet</h2>
+             <p>As people rate albums and songs, recommendations will fill this page.
+                Search for an artist above and be the first to weigh in.</p>
+           </div>`
+    }`;
+  wireCards();
+}
+
+// ---------- Lists ----------
+
+// The minimal item payload stored in a list.
+function listItemBody(item) {
+  return {
+    source_id: item.source_id,
+    item_type: item.item_type,
+    title: item.title,
+    artist: item.artist,
+    image_url: item.image_url,
+    release_date: item.release_date,
+  };
+}
+
+// A list preview tile: a small cover collage + title + item count.
+function listCard(l) {
+  const covers = (l.covers || []).slice(0, 4);
+  const cells =
+    covers.map((c) => `<img src="${esc(c)}" alt="" loading="lazy" />`).join('') +
+    '<span class="lc-blank"></span>'.repeat(Math.max(0, 4 - covers.length));
+  return `
+    <a class="list-card" href="#/list/${l.id}">
+      <div class="lc-collage ${covers.length ? '' : 'empty'}">${covers.length ? cells : '♫'}</div>
+      <div class="lc-body">
+        <div class="lc-title">${esc(l.title)}</div>
+        <div class="muted lc-meta">${l.count} item${l.count === 1 ? '' : 's'}${l.ranked ? ' · ranked' : ''}</div>
+        ${l.description ? `<div class="lc-desc">${esc(l.description)}</div>` : ''}
+      </div>
+    </a>`;
+}
+
+// The "Lists" strip shown on a profile.
+function listsSection(username, lists, isMe) {
+  return `
+    <div class="fav-head">
+      <div class="section-title" style="margin:0">≡ Lists</div>
+      ${
+        isMe
+          ? '<button class="btn btn-sm" id="new-list">+ New list</button>'
+          : lists.length
+            ? `<a class="btn btn-sm" href="#/u/${esc(username)}/lists">See all</a>`
+            : ''
+      }
+    </div>
+    ${
+      lists.length
+        ? `<div class="list-grid">${lists.slice(0, 4).map(listCard).join('')}</div>`
+        : `<div class="fav-empty">${
+            isMe
+              ? 'No lists yet — make one like “Top 10 Albums,” “Best of 2026,” or “Albums I Need to Hear.”'
+              : 'No lists yet.'
+          }</div>`
+    }`;
+}
+
+// All of a user's lists on their own page.
+async function renderUserLists(username) {
+  loading();
+  let data;
+  try {
+    data = await api(`/users/${encodeURIComponent(username)}/lists`);
+  } catch (err) {
+    viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+    return;
+  }
+  const { user, lists } = data;
+  const isMe = state.user && state.user.username.toLowerCase() === username.toLowerCase();
+  viewEl.innerHTML = `
+    <div class="fav-head">
+      <div class="section-title" style="margin:0">
+        <a class="artist-link" href="#/u/${esc(user.username)}">@${esc(user.username)}</a> · Lists
+      </div>
+      ${isMe ? '<button class="btn btn-sm" id="new-list">+ New list</button>' : ''}
+    </div>
+    ${
+      lists.length
+        ? `<div class="list-grid">${lists.map(listCard).join('')}</div>`
+        : `<div class="center-note">${
+            isMe ? 'You have no lists yet — create your first one.' : 'No lists yet.'
+          }</div>`
+    }`;
+  const nl = document.getElementById('new-list');
+  if (nl) nl.onclick = () => openListEditor(null);
+}
+
+async function renderList(id) {
+  loading();
+  try {
+    const { list } = await api(`/lists/${encodeURIComponent(id)}`);
+    renderListView(list);
+  } catch (err) {
+    viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+  }
+}
+
+// Render a fully-loaded list object (re-used after reorder/remove without refetch).
+function renderListView(list) {
+  const items = list.items || [];
+  const canOrder = list.isMine && list.ranked;
+
+  const rows = items
+    .map(
+      (it, i) => `
+      <div class="list-item" data-open="${it.item_type}:${esc(idFromSource(it.source_id))}">
+        ${list.ranked ? `<div class="list-rank">${i + 1}</div>` : ''}
+        ${cover(it.image_url, 'list-item-cover', it.item_type === 'track' ? '♪' : '♫')}
+        <div class="list-item-meta">
+          <div class="title">${esc(it.title)}</div>
+          <div class="sub">${esc(it.artist)}</div>
+        </div>
+        <span class="badge">${it.item_type}</span>
+        ${
+          canOrder
+            ? `<div class="list-move">
+                 <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+                 <button class="btn btn-sm" data-down="${i}" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
+               </div>`
+            : ''
+        }
+        ${list.isMine ? `<button class="btn btn-sm btn-danger" data-rm="${it.id}" title="Remove from list" aria-label="Remove">✕</button>` : ''}
+      </div>`
+    )
+    .join('');
+
+  viewEl.innerHTML = `
+    <div class="list-head">
+      <h1>${esc(list.title)}</h1>
+      <div class="list-byline">
+        by <a class="artist-link" href="#/u/${esc(list.username)}">@${esc(list.username)}</a>
+        · ${items.length} item${items.length === 1 ? '' : 's'}${list.ranked ? ' · ranked' : ''}
+      </div>
+      ${list.description ? `<p class="list-desc">${esc(list.description)}</p>` : ''}
+      ${
+        list.isMine
+          ? `<div class="btn-row">
+               <button class="btn btn-sm" id="list-edit">Edit details</button>
+               <button class="btn btn-sm btn-danger" id="list-delete">Delete list</button>
+             </div>`
+          : ''
+      }
+    </div>
+    ${
+      items.length
+        ? `<div class="list-items">${rows}</div>`
+        : `<div class="center-note">${
+            list.isMine
+              ? 'This list is empty — open any album or song and use “Add to list.”'
+              : 'This list is empty.'
+          }</div>`
+    }`;
+
+  wireCards();
+
+  // Remove an item (doesn't bubble to the card's open handler).
+  viewEl.querySelectorAll('[data-rm]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        const { list: updated } = await api(`/lists/${list.id}/items/${b.dataset.rm}`, { method: 'DELETE' });
+        toast('Removed from list');
+        renderListView(updated);
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+
+  // Reorder a ranked list.
+  const reorder = async (from, dir) => {
+    const arr = items.map(listItemBody);
+    const to = from + dir;
+    if (to < 0 || to >= arr.length) return;
+    [arr[from], arr[to]] = [arr[to], arr[from]];
+    try {
+      const { list: updated } = await api(`/lists/${list.id}`, {
+        method: 'PUT',
+        body: { title: list.title, description: list.description, ranked: list.ranked, items: arr },
+      });
+      renderListView(updated);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  viewEl.querySelectorAll('[data-up]').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); reorder(+b.dataset.up, -1); };
+  });
+  viewEl.querySelectorAll('[data-down]').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); reorder(+b.dataset.down, 1); };
+  });
+
+  const editBtn = document.getElementById('list-edit');
+  if (editBtn) editBtn.onclick = () => openListEditor(list);
+  const delBtn = document.getElementById('list-delete');
+  if (delBtn)
+    delBtn.onclick = async () => {
+      if (!confirm(`Delete “${list.title}”? This can't be undone.`)) return;
+      try {
+        await api(`/lists/${list.id}`, { method: 'DELETE' });
+        toast('List deleted');
+        location.hash = `#/u/${list.username}/lists`;
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+}
+
+// Create a new list, or edit an existing list's title/description/ranked flag.
+function openListEditor(list) {
+  const editing = !!list;
+  modalRoot.hidden = false;
+  const close = () => {
+    modalRoot.hidden = true;
+    modalRoot.innerHTML = '';
+  };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  modalRoot.innerHTML = `
+    <div class="modal">
+      <h3 style="margin:0 0 14px">${editing ? 'Edit list' : 'New list'}</h3>
+      <div class="form-error" id="list-err"></div>
+      <div class="field">
+        <label>Title</label>
+        <input id="le-title" maxlength="120" placeholder="e.g. Top 10 Albums of 2026" value="${editing ? esc(list.title) : ''}" />
+      </div>
+      <div class="field">
+        <label>Description (optional)</label>
+        <textarea id="le-desc" rows="3" placeholder="What ties this list together?">${editing ? esc(list.description) : ''}</textarea>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="le-ranked" ${!editing || list.ranked ? 'checked' : ''} /> Numbered / ranked list
+      </label>
+      <div class="actions">
+        <div class="spacer"></div>
+        <button class="btn btn-sm" id="le-cancel">Cancel</button>
+        <button class="btn btn-accent btn-sm" id="le-save">${editing ? 'Save' : 'Create'}</button>
+      </div>
+    </div>`;
+
+  const errEl = document.getElementById('list-err');
+  document.getElementById('le-cancel').onclick = close;
+  document.getElementById('le-title').focus();
+  document.getElementById('le-save').onclick = async () => {
+    const title = document.getElementById('le-title').value.trim();
+    if (!title) return (errEl.textContent = 'Give your list a title.');
+    const body = {
+      title,
+      description: document.getElementById('le-desc').value,
+      ranked: document.getElementById('le-ranked').checked,
+    };
+    try {
+      if (editing) {
+        body.items = (list.items || []).map(listItemBody); // preserve items on a meta edit
+        const { list: updated } = await api(`/lists/${list.id}`, { method: 'PUT', body });
+        close();
+        toast('List saved ✓');
+        renderListView(updated);
+      } else {
+        const { list: created } = await api('/lists', { method: 'POST', body });
+        close();
+        toast('List created ✓');
+        location.hash = `#/list/${created.id}`;
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+    }
+  };
+}
+
+// Pick a list to add an item to (or create a new one seeded with it).
+async function openAddToListModal(item) {
+  if (!state.user) {
+    location.hash = '#/login';
+    return toast('Sign in to save to a list.');
+  }
+  modalRoot.hidden = false;
+  const close = () => {
+    modalRoot.hidden = true;
+    modalRoot.innerHTML = '';
+  };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  let lists = [];
+  try {
+    ({ lists } = await api(`/users/${encodeURIComponent(state.user.username)}/lists`));
+  } catch (err) {
+    toast(err.message);
+  }
+
+  modalRoot.innerHTML = `
+    <div class="modal">
+      <h3 style="margin:0 0 2px">Add to list</h3>
+      <div class="muted" style="font-size:12.5px;margin-bottom:14px">${esc(item.title)} · ${esc(item.artist)}</div>
+      <div class="addlist-list">
+        ${
+          lists.length
+            ? lists
+                .map(
+                  (l) => `
+          <button class="addlist-row" data-list="${l.id}">
+            <span class="addlist-t">${esc(l.title)}</span>
+            <span class="muted">${l.count} item${l.count === 1 ? '' : 's'}</span>
+          </button>`
+                )
+                .join('')
+            : '<div class="muted">You have no lists yet — create one below.</div>'
+        }
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label>Or start a new list</label>
+        <input id="al-new" maxlength="120" placeholder="New list name…" />
+      </div>
+      <div class="actions">
+        <div class="spacer"></div>
+        <button class="btn btn-sm" id="al-cancel">Cancel</button>
+        <button class="btn btn-accent btn-sm" id="al-create">Create &amp; add</button>
+      </div>
+    </div>`;
+
+  modalRoot.querySelectorAll('[data-list]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`/lists/${b.dataset.list}/items`, { method: 'POST', body: listItemBody(item) });
+        close();
+        toast('Added to list ✓');
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+  document.getElementById('al-cancel').onclick = close;
+  document.getElementById('al-create').onclick = async () => {
+    const title = document.getElementById('al-new').value.trim();
+    if (!title) return toast('Name your new list first.');
+    try {
+      const { list } = await api('/lists', { method: 'POST', body: { title, items: [listItemBody(item)] } });
+      close();
+      toast('List created ✓');
+      location.hash = `#/list/${list.id}`;
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
+
 // ---------- Google sign-in ----------
 // undefined = not yet fetched, null = unavailable, string = the OAuth client id.
 let _googleClientId;
@@ -1512,14 +2011,21 @@ async function route() {
   try {
     if (path === 'feed' || !path) return renderFeed(arg);
     if (path === 'search') return renderSearch(decodeURIComponent(arg || ''));
+    if (path === 'discover') return renderDiscover();
     if (path === 'artist') return renderArtist(arg);
     if (path === 'album') return renderAlbum(arg);
     if (path === 'track') return renderTrack(arg);
+    if (path === 'list') return renderList(arg);
+    if (path === 'lists') {
+      if (!state.user) return (location.hash = '#/login');
+      return renderUserLists(state.user.username);
+    }
     if (path === 'me') return renderProfile(null);
     if (path === 'notifications') return renderNotifications();
     if (path === 'u') {
       const uname = decodeURIComponent(arg || '');
       if (sub === 'followers' || sub === 'following') return renderUserList(uname, sub);
+      if (sub === 'lists') return renderUserLists(uname);
       return renderProfile(uname);
     }
     if (path === 'login') return renderLogin();

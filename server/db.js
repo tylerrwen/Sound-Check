@@ -100,6 +100,37 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
+
+  -- User-curated lists ("Top 10 Albums", "Albums I Need to Hear", …). Unlike the
+  -- top-5 favorites, list items don't have to be things you've rated.
+  CREATE TABLE IF NOT EXISTS lists (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    ranked      INTEGER NOT NULL DEFAULT 1,   -- 1 = ordered/numbered, 0 = a plain set
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_lists_user ON lists(user_id, updated_at);
+
+  CREATE TABLE IF NOT EXISTS list_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id      INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    source_id    TEXT NOT NULL,
+    item_type    TEXT NOT NULL CHECK (item_type IN ('album','track')),
+    title        TEXT NOT NULL,
+    artist       TEXT NOT NULL,
+    image_url    TEXT,
+    release_date TEXT,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (list_id, source_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_list_items_list ON list_items(list_id, position);
 `);
 
 // --- Migrations for databases created before a column existed ---
