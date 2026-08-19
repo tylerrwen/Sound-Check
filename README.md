@@ -36,6 +36,14 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
 - **Notifications** — get notified when someone follows you or comments on / likes one of your
   ratings, with an unread badge in the nav.
 - **Activity feed** — the latest ratings from everyone on the homepage.
+- **Security-first auth** — sessions in `httpOnly` cookies (XSS-safe), CSRF
+  protection, a strict Content-Security-Policy, HSTS/`nosniff`/anti-clickjacking
+  headers, password-strength rules, and email validation. See
+  [`SECURITY.md`](SECURITY.md) for the full threat model.
+- **Email verification** — signup emails a 6-digit code (over SMTP, or a viewable
+  Ethereal test inbox in dev) that the user confirms to verify ownership.
+  **Posting (ratings, reviews, comments, lists) is blocked until verified**; codes
+  expire and lock out after too many wrong tries.
 
 ## Getting started
 
@@ -58,6 +66,9 @@ Use `npm run dev` to auto-restart on file changes.
 | ------------------- | ------------------------------------------------------------- |
 | `PORT`              | Server port (default `3000`).                                 |
 | `JWT_SECRET`        | Secret used to sign login tokens. A random one is pre-filled. **Required** when `NODE_ENV=production` — the server refuses to start with the insecure default there. |
+| `NODE_ENV`          | Set to `production` when deploying: enables `Secure` cookies, HSTS, and `upgrade-insecure-requests`, and enforces `JWT_SECRET`. |
+| `SC_DISABLE_EMAIL_DNS` | Set to `1` to skip the DNS check that a signup email's domain can receive mail (e.g. offline dev). Fails open if the resolver is unreachable. |
+| `SMTP_*`, `MAIL_FROM` | SMTP server for sending verification codes (`SMTP_HOST`/`PORT`/`USER`/`PASS`/`SECURE`). Leave blank to use a dev Ethereal test inbox (a preview link is logged). |
 
 Abuse-prone endpoints (login, register, avatar upload, commenting) are rate-limited
 per IP. Set `SC_DISABLE_RATE_LIMIT=1` to turn that off (used by the test suite).
@@ -76,7 +87,11 @@ sound-check-web/
 │  ├─ music.js     Deezer search: artists → full discography → tracks
 │  ├─ entries.js   ratings CRUD, batch averages, feed, and public profiles
 │  ├─ lists.js     user-curated lists (create / edit / reorder / share)
-│  └─ discover.js  trending, top-rated, and taste-based recommendations
+│  ├─ discover.js  trending, top-rated, and taste-based recommendations
+│  ├─ security.js  cookies, CSRF, and hardening headers (CSP, HSTS, …)
+│  ├─ email.js     email format + DNS deliverability validation
+│  ├─ mailer.js    sends verification-code emails over SMTP (nodemailer)
+│  └─ rateLimit.js per-IP fixed-window rate limiter
 ├─ public/
 │  ├─ index.html   app shell
 │  ├─ styles.css   dark, music-first theme
@@ -90,7 +105,10 @@ sound-check-web/
 | ------ | ----------------------------- | ---- | -------------------------------- |
 | POST   | `/api/auth/register`          | –    | Create an account                |
 | POST   | `/api/auth/login`             | –    | Log in                           |
+| POST   | `/api/auth/logout`            | –    | Clear the session cookie         |
 | GET    | `/api/auth/me`                | ✓    | Current user                     |
+| POST   | `/api/auth/verify`            | ✓    | Confirm the 6-digit email code   |
+| POST   | `/api/auth/verify/resend`     | ✓    | Email a fresh verification code  |
 | PUT    | `/api/auth/avatar`            | ✓    | Upload a profile picture         |
 | DELETE | `/api/auth/avatar`            | ✓    | Remove your profile picture      |
 | GET    | `/api/search?q=`              | –    | Search artists                   |
@@ -118,6 +136,26 @@ sound-check-web/
 | DELETE | `/api/notifications`          | ✓    | Clear all your notifications      |
 | GET    | `/api/feed`                   | –    | Recent activity from all users   |
 | GET    | `/api/users/:username`        | –    | Public profile + stats + top-5s  |
+
+## Security
+
+This project treats security as a first-class feature. Highlights:
+
+- **Sessions in `httpOnly` cookies** (`SameSite=Lax`, `Secure` in production) so a
+  cross-site script can't read the token — with `Bearer` still supported for API clients.
+- **CSRF protection** via a double-submit token, enforced (constant-time) on
+  cookie-authenticated writes; `Bearer`-only requests are exempt by design.
+- **Strict Content-Security-Policy** with **no `'unsafe-inline'` scripts** — the one
+  inline bootstrap script is allow-listed by a SHA-256 hash computed at startup.
+- **Hardening headers** — HSTS (prod), `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`.
+- **Password-strength rules** at signup (min 8 chars, a capital letter, and a
+  special character) and **email validation** that checks both format and that
+  the domain can actually receive mail (MX/A DNS lookup).
+- bcrypt password hashing, parameterized SQL, per-IP rate limiting, and
+  server-side ownership checks (with tests) round it out.
+
+The full threat model, mapped to the OWASP Top 10, is in **[`SECURITY.md`](SECURITY.md)**.
 
 ## Notes
 

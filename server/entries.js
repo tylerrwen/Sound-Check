@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import db from './db.js';
-import { authRequired, authOptional } from './auth.js';
+import { authRequired, authOptional, requireVerified } from './auth.js';
 import { counts, isFollowing } from './social.js';
 
 const router = Router();
@@ -66,7 +66,7 @@ router.get('/entries/by-source/:source_id', authRequired, (req, res) => {
 });
 
 // POST /api/entries  — create or update a rating/review (upsert per item)
-router.post('/entries', authRequired, (req, res) => {
+router.post('/entries', authRequired, requireVerified, (req, res) => {
   const b = req.body || {};
   const source_id = String(b.source_id || '').trim();
   const item_type = b.item_type === 'track' ? 'track' : b.item_type === 'album' ? 'album' : null;
@@ -175,7 +175,7 @@ router.get('/favorites', authRequired, (req, res) => {
 });
 
 // PUT /api/favorites  — replace one type's ranked top-5 list
-router.put('/favorites', authRequired, (req, res) => {
+router.put('/favorites', authRequired, requireVerified, (req, res) => {
   const b = req.body || {};
   const item_type = b.item_type === 'track' ? 'track' : b.item_type === 'album' ? 'album' : null;
   if (!item_type) {

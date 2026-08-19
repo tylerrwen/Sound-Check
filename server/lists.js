@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import db from './db.js';
-import { authRequired, authOptional } from './auth.js';
+import { authRequired, authOptional, requireVerified } from './auth.js';
 
 const router = Router();
 
@@ -140,7 +140,7 @@ router.get('/lists/:id', authOptional, (req, res) => {
 });
 
 // POST /api/lists  — create a list (optionally seeded with items)
-router.post('/lists', authRequired, (req, res) => {
+router.post('/lists', authRequired, requireVerified, (req, res) => {
   const meta = cleanMeta(req.body);
   if (!meta) return res.status(400).json({ error: 'Give your list a title.' });
 
@@ -152,7 +152,7 @@ router.post('/lists', authRequired, (req, res) => {
 });
 
 // PUT /api/lists/:id  — update meta and/or replace items (owner only)
-router.put('/lists/:id', authRequired, (req, res) => {
+router.put('/lists/:id', authRequired, requireVerified, (req, res) => {
   const list = ownedList(req, res);
   if (!list) return;
   const meta = cleanMeta(req.body);
@@ -174,7 +174,7 @@ router.delete('/lists/:id', authRequired, (req, res) => {
 });
 
 // POST /api/lists/:id/items  — append a single item (from an album/track page)
-router.post('/lists/:id/items', authRequired, (req, res) => {
+router.post('/lists/:id/items', authRequired, requireVerified, (req, res) => {
   const list = ownedList(req, res);
   if (!list) return;
   const it = cleanItem(req.body);

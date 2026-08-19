@@ -9,12 +9,25 @@ import entriesRouter from './entries.js';
 import socialRouter from './social.js';
 import listsRouter from './lists.js';
 import discoverRouter from './discover.js';
+import { cookieParser, ensureCsrfCookie, csrfProtection, securityHeaders } from './security.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const publicDir = join(__dirname, '..', 'public');
 const app = express();
+
+// Behind a reverse proxy in production, trust it so req.ip / Secure cookies work.
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+
+// Hardening headers (CSP, HSTS, nosniff, framing, …) on every response.
+app.use(securityHeaders(publicDir));
 
 // Limit accommodates base64-encoded avatar uploads (client downsizes to ~256px).
 app.use(express.json({ limit: '3mb' }));
+
+// Read cookies, hand every visitor a CSRF token, and guard mutating requests.
+app.use(cookieParser);
+app.use(ensureCsrfCookie);
+app.use(csrfProtection);
 
 // User-uploaded profile pictures.
 app.use('/avatars', express.static(avatarsDir));
@@ -29,7 +42,6 @@ app.use('/api', discoverRouter);
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // Serve the static frontend.
-const publicDir = join(__dirname, '..', 'public');
 app.use(express.static(publicDir));
 
 // SPA fallback: send index.html for any non-API GET route.

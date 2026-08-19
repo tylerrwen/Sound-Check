@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import db from './db.js';
-import { authRequired, authOptional } from './auth.js';
+import { authRequired, authOptional, requireVerified } from './auth.js';
 import { rateLimit } from './rateLimit.js';
 
 const router = Router();
@@ -147,7 +147,7 @@ router.get('/entries/:id/comments', (req, res) => {
 });
 
 // POST /api/entries/:id/comments  — add a comment
-router.post('/entries/:id/comments', commentLimiter, authRequired, (req, res) => {
+router.post('/entries/:id/comments', commentLimiter, authRequired, requireVerified, (req, res) => {
   const entry = db.prepare('SELECT id, user_id FROM entries WHERE id = ?').get(req.params.id);
   if (!entry) return res.status(404).json({ error: 'Rating not found.' });
   const body = String(req.body?.body || '').trim().slice(0, 2000);

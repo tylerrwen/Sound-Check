@@ -6,8 +6,39 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
 import { rateLimit } from './rateLimit.js';
+import { isValidEmailFormat, emailDomainDeliverable } from './email.js';
+import { sendVerificationEmail } from './mailer.js';
+import crypto from 'node:crypto';
 
 const router = Router();
+const isProd = process.env.NODE_ENV === 'production';
+
+const CODE_TTL_MS = 10 * 60 * 1000; // verification codes live for 10 minutes
+const MAX_VERIFY_ATTEMPTS = 5; // then the code is burned and a new one is needed
+
+function hashCode(code) {
+  return crypto.createHash('sha256').update(String(code)).digest('hex');
+}
+
+// Generate a fresh 6-digit code, store it hashed (with a 10-min expiry, attempts
+// reset), and email it. Safe to call repeatedly — it replaces any pending code.
+async function issueVerificationCode(user) {
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
+  db.prepare(
+    `INSERT INTO email_verifications (user_id, code_hash, expires_at, attempts, sent_at)
+     VALUES (?, ?, ?, 0, datetime('now'))
+     ON CONFLICT(user_id) DO UPDATE SET
+       code_hash = excluded.code_hash, expires_at = excluded.expires_at,
+       attempts = 0, sent_at = datetime('now')`
+  ).run(user.id, hashCode(code), expiresAt);
+  try {
+    await sendVerificationEmail({ to: user.email, code, username: user.username });
+  } catch (err) {
+    // Don't fail the request if mail is down — the user can hit "resend".
+    console.error('Verification email failed to send:', err.message);
+  }
+}
 
 // A signing secret is mandatory in production; fall back (loudly) only in dev.
 if (!process.env.JWT_SECRET) {
@@ -18,11 +49,45 @@ if (!process.env.JWT_SECRET) {
 }
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-insecure-secret';
 const TOKEN_TTL = '30d';
+const SESSION_COOKIE = 'sc_session';
+const SESSION_MAX_AGE = 30 * 24 * 60 * 60 * 1000; // 30 days, matches TOKEN_TTL
+
+// Store the session token in an httpOnly cookie so it's invisible to JavaScript
+// (and therefore not stealable via XSS). A fresh CSRF token rides alongside it.
+function setSessionCookies(res, token) {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE,
+  });
+  res.cookie('sc_csrf', crypto.randomBytes(32).toString('hex'), {
+    httpOnly: false,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE,
+  });
+}
+
+function clearSessionCookies(res) {
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+  res.clearCookie('sc_csrf', { path: '/' });
+}
+
+// Pull the JWT from the session cookie (browsers) or a Bearer header (API clients).
+function tokenFrom(req) {
+  if (req.cookies?.[SESSION_COOKIE]) return req.cookies[SESSION_COOKIE];
+  const header = req.headers.authorization || '';
+  return header.startsWith('Bearer ') ? header.slice(7) : null;
+}
 
 // Throttle abuse-prone endpoints (per IP).
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many login attempts. Please wait a few minutes.' });
 const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 15, message: 'Too many accounts created from here. Please try again later.' });
 const avatarLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 30, message: 'Too many uploads. Please try again later.' });
+const resendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many code requests. Please wait a few minutes.' });
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // SC_AVATARS_DIR lets tests write uploads to a throwaway directory.
@@ -53,6 +118,7 @@ function publicUser(user) {
     email: user.email,
     created_at: user.created_at,
     avatar_url: user.avatar_url || null,
+    email_verified: !!user.email_verified,
   };
 }
 
@@ -72,8 +138,7 @@ function uniqueUsername(seed) {
 
 // Middleware: attaches req.user if a valid Bearer token is present.
 export function authRequired(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const token = tokenFrom(req);
   if (!token) return res.status(401).json({ error: 'Not authenticated' });
   try {
     req.user = jwt.verify(token, JWT_SECRET);
@@ -83,18 +148,31 @@ export function authRequired(req, res, next) {
   }
 }
 
+// Middleware: gate an action behind a verified email. Runs after authRequired.
+// Reads the current flag from the DB (it isn't carried in the JWT), so verifying
+// takes effect immediately without needing a new token.
+export function requireVerified(req, res, next) {
+  const row = db.prepare('SELECT email_verified FROM users WHERE id = ?').get(req.user.id);
+  if (!row || !row.email_verified) {
+    return res.status(403).json({
+      error: 'Please verify your email before posting.',
+      code: 'email_unverified',
+    });
+  }
+  next();
+}
+
 // Middleware: attaches req.user if a valid token is present, otherwise continues
 // anonymously. For endpoints that are public but personalize when signed in.
 export function authOptional(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const token = tokenFrom(req);
   if (token) {
     try { req.user = jwt.verify(token, JWT_SECRET); } catch {}
   }
   next();
 }
 
-router.post('/register', registerLimiter, (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
   const username = String(req.body.username || '').trim();
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
@@ -102,11 +180,20 @@ router.post('/register', registerLimiter, (req, res) => {
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
     return res.status(400).json({ error: 'Username must be 3–20 letters, numbers or underscores.' });
   }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+  if (!isValidEmailFormat(email)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  if (!(await emailDomainDeliverable(email))) {
+    return res.status(400).json({ error: "We couldn't find that email's domain — please check the address." });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  }
+  if (!/[A-Z]/.test(password)) {
+    return res.status(400).json({ error: 'Password must include at least one capital letter.' });
+  }
+  if (!/[^A-Za-z0-9]/.test(password)) {
+    return res.status(400).json({ error: 'Password must include at least one special character.' });
   }
 
   const exists = db
@@ -120,7 +207,12 @@ router.post('/register', registerLimiter, (req, res) => {
     .run(username, email, password_hash);
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
 
-  res.status(201).json({ token: sign(user), user: publicUser(user) });
+  // New accounts start unverified; email them a code to confirm ownership.
+  await issueVerificationCode(user);
+
+  const token = sign(user);
+  setSessionCookies(res, token);
+  res.status(201).json({ token, user: publicUser(user) });
 });
 
 router.post('/login', loginLimiter, (req, res) => {
@@ -133,7 +225,15 @@ router.post('/login', loginLimiter, (req, res) => {
   if (!user || !user.password_hash || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Incorrect username/email or password.' });
   }
-  res.json({ token: sign(user), user: publicUser(user) });
+  const token = sign(user);
+  setSessionCookies(res, token);
+  res.json({ token, user: publicUser(user) });
+});
+
+// POST /api/auth/logout  — clear the session (and CSRF) cookies
+router.post('/logout', (req, res) => {
+  clearSessionCookies(res);
+  res.json({ ok: true });
 });
 
 // GET /api/auth/config  — public client config (whether Google sign-in is available)
@@ -180,7 +280,8 @@ router.post('/google', loginLimiter, async (req, res) => {
   if (!user) {
     const byEmail = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
     if (byEmail) {
-      db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').run(sub, byEmail.id);
+      // Google has already verified this email, so mark it verified on link.
+      db.prepare('UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?').run(sub, byEmail.id);
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(byEmail.id);
     }
   }
@@ -188,18 +289,64 @@ router.post('/google', loginLimiter, async (req, res) => {
     const username = uniqueUsername(payload.name || email.split('@')[0]);
     const avatar = typeof payload.picture === 'string' ? payload.picture : null;
     const info = db
-      .prepare('INSERT INTO users (username, email, password_hash, google_sub, avatar_url) VALUES (?, ?, ?, ?, ?)')
+      .prepare('INSERT INTO users (username, email, password_hash, google_sub, avatar_url, email_verified) VALUES (?, ?, ?, ?, ?, 1)')
       .run(username, email, '', sub, avatar);
     user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
   }
 
-  res.json({ token: sign(user), user: publicUser(user) });
+  const token = sign(user);
+  setSessionCookies(res, token);
+  res.json({ token, user: publicUser(user) });
 });
 
 router.get('/me', authRequired, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
   res.json({ user: publicUser(user) });
+});
+
+// POST /api/auth/verify  — confirm the 6-digit code we emailed at signup
+router.post('/verify', authRequired, (req, res) => {
+  const code = String(req.body?.code || '').trim();
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.email_verified) return res.json({ user: publicUser(user) });
+
+  const row = db.prepare('SELECT * FROM email_verifications WHERE user_id = ?').get(user.id);
+  if (!row) return res.status(400).json({ error: 'No verification is pending. Request a new code.' });
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    return res.status(400).json({ error: 'That code has expired. Request a new one.' });
+  }
+  if (row.attempts >= MAX_VERIFY_ATTEMPTS) {
+    return res.status(429).json({ error: 'Too many attempts. Request a new code.' });
+  }
+
+  const bump = () =>
+    db.prepare('UPDATE email_verifications SET attempts = attempts + 1 WHERE user_id = ?').run(user.id);
+
+  if (!/^\d{6}$/.test(code)) {
+    bump();
+    return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
+  }
+  const matches = crypto.timingSafeEqual(Buffer.from(hashCode(code)), Buffer.from(row.code_hash));
+  if (!matches) {
+    bump();
+    return res.status(400).json({ error: 'That code is incorrect.' });
+  }
+
+  db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
+  db.prepare('DELETE FROM email_verifications WHERE user_id = ?').run(user.id);
+  const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  res.json({ user: publicUser(fresh) });
+});
+
+// POST /api/auth/verify/resend  — email a fresh code (rate-limited)
+router.post('/verify/resend', resendLimiter, authRequired, async (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.email_verified) return res.json({ user: publicUser(user) });
+  await issueVerificationCode(user);
+  res.json({ ok: true });
 });
 
 // PUT /api/auth/avatar  — upload a profile picture as a base64 data URL

@@ -1,6 +1,8 @@
 // ---------- State ----------
+// The session token lives in an httpOnly cookie the browser sends automatically
+// — it's intentionally *not* readable here, so XSS can't exfiltrate it. We only
+// cache non-sensitive display info (username, avatar) for instant first paint.
 const state = {
-  token: localStorage.getItem('sc_token') || null,
   user: JSON.parse(localStorage.getItem('sc_user') || 'null'),
 };
 
@@ -34,13 +36,24 @@ function toggleTheme() {
 }
 
 // ---------- API ----------
+// Read the double-submit CSRF token the server set as a readable cookie.
+function csrfToken() {
+  const m = document.cookie.match(/(?:^|;\s*)sc_csrf=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
 async function api(path, { method = 'GET', body } = {}) {
   const headers = {};
   if (body) headers['Content-Type'] = 'application/json';
-  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  // Echo the CSRF token on state-changing requests; the session rides in a cookie.
+  if (method !== 'GET' && method !== 'HEAD') {
+    const t = csrfToken();
+    if (t) headers['X-CSRF-Token'] = t;
+  }
   const resp = await fetch(`/api${path}`, {
     method,
     headers,
+    credentials: 'same-origin',
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await resp.json().catch(() => ({}));
@@ -114,7 +127,7 @@ function pickAndUploadAvatar() {
     try {
       const image = await downscaleImage(file, 256);
       const res = await api('/auth/avatar', { method: 'PUT', body: { image } });
-      setSession(state.token, res.user);
+      setSession(res.user);
       toast('Profile photo updated ✓');
       route();
     } catch (err) {
@@ -127,7 +140,7 @@ function pickAndUploadAvatar() {
 async function removeAvatar() {
   try {
     const res = await api('/auth/avatar', { method: 'DELETE' });
-    setSession(state.token, res.user);
+    setSession(res.user);
     toast('Profile photo removed');
     route();
   } catch (err) {
@@ -151,21 +164,105 @@ function idFromSource(source_id) {
 }
 
 // ---------- Session ----------
-function setSession(token, user) {
-  state.token = token;
+function setSession(user) {
   state.user = user;
-  localStorage.setItem('sc_token', token);
   localStorage.setItem('sc_user', JSON.stringify(user));
   renderNav();
+  updateVerifyBanner();
   refreshNotifBadge();
 }
 
-function logout() {
-  state.token = null;
+// ---------- Email verification ----------
+const verifyBannerEl = document.getElementById('verify-banner');
+
+// Show a persistent "verify your email" nudge while the account is unverified.
+function updateVerifyBanner() {
+  if (!verifyBannerEl) return;
+  const needs = state.user && state.user.email_verified === false;
+  verifyBannerEl.hidden = !needs;
+  if (!needs) {
+    verifyBannerEl.innerHTML = '';
+    return;
+  }
+  verifyBannerEl.innerHTML = `
+    <span class="vb-text">Please verify your email to secure your account.</span>
+    <button class="btn btn-sm btn-accent" id="vb-verify">Enter code</button>
+    <button class="vb-close" id="vb-dismiss" aria-label="Dismiss">✕</button>`;
+  document.getElementById('vb-verify').onclick = () => openVerifyModal();
+  // Dismiss just hides it for this page load; it returns on next visit.
+  document.getElementById('vb-dismiss').onclick = () => { verifyBannerEl.hidden = true; };
+}
+
+// Guard a "post" action: unverified users get the verify prompt instead.
+// Returns true if they're allowed to proceed.
+function ensureVerifiedToPost() {
+  if (state.user && state.user.email_verified === false) {
+    toast('Verify your email to post.');
+    openVerifyModal();
+    return false;
+  }
+  return true;
+}
+
+function openVerifyModal() {
+  modalRoot.hidden = false;
+  const close = () => { modalRoot.hidden = true; modalRoot.innerHTML = ''; };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  modalRoot.innerHTML = `
+    <div class="modal">
+      <h3 style="margin:0 0 6px">Verify your email</h3>
+      <p class="muted" style="margin:0 0 14px">We sent a 6-digit code to <strong>${esc(state.user?.email || 'your email')}</strong>.</p>
+      <div class="form-error" id="verify-err"></div>
+      <div class="field">
+        <label>Verification code</label>
+        <input id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+               placeholder="123456" style="letter-spacing:6px;font-size:20px;text-align:center" />
+      </div>
+      <div class="actions">
+        <button class="btn btn-sm" id="verify-resend" type="button">Resend code</button>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" id="verify-cancel" type="button">Later</button>
+        <button class="btn btn-accent btn-sm" id="verify-submit" type="button">Verify</button>
+      </div>
+    </div>`;
+
+  const errEl = document.getElementById('verify-err');
+  const input = document.getElementById('verify-code');
+  input.focus();
+  document.getElementById('verify-cancel').onclick = close;
+
+  document.getElementById('verify-submit').onclick = async () => {
+    errEl.textContent = '';
+    const code = input.value.trim();
+    try {
+      const res = await api('/auth/verify', { method: 'POST', body: { code } });
+      setSession(res.user);
+      close();
+      toast('Email verified ✓');
+    } catch (err) {
+      errEl.textContent = err.message;
+    }
+  };
+
+  document.getElementById('verify-resend').onclick = async () => {
+    errEl.textContent = '';
+    try {
+      await api('/auth/verify/resend', { method: 'POST' });
+      toast('A new code is on its way.');
+    } catch (err) {
+      errEl.textContent = err.message;
+    }
+  };
+}
+
+async function logout() {
+  try { await api('/auth/logout', { method: 'POST' }); } catch {}
   state.user = null;
-  localStorage.removeItem('sc_token');
   localStorage.removeItem('sc_user');
+  localStorage.removeItem('sc_token'); // clear any token left by an older version
   renderNav();
+  updateVerifyBanner();
   location.hash = '#/feed';
 }
 
@@ -322,6 +419,7 @@ async function openRateModal(item) {
     location.hash = '#/login';
     return toast('Sign in to rate music.');
   }
+  if (!ensureVerifiedToPost()) return;
 
   // Fetch any existing rating for this item.
   let existing = null;
@@ -774,6 +872,7 @@ async function openCommentsModal(meta, btnEl) {
       post.onclick = async () => {
         const body = document.getElementById('cmt-body').value.trim();
         if (!body) return toast('Write something first.');
+        if (!ensureVerifiedToPost()) return;
         post.disabled = true;
         try {
           await api(`/entries/${meta.id}/comments`, { method: 'POST', body: { body } });
@@ -1704,6 +1803,7 @@ function renderListView(list) {
 
 // Create a new list, or edit an existing list's title/description/ranked flag.
 function openListEditor(list) {
+  if (!ensureVerifiedToPost()) return;
   const editing = !!list;
   modalRoot.hidden = false;
   const close = () => {
@@ -1770,6 +1870,7 @@ async function openAddToListModal(item) {
     location.hash = '#/login';
     return toast('Sign in to save to a list.');
   }
+  if (!ensureVerifiedToPost()) return;
   modalRoot.hidden = false;
   const close = () => {
     modalRoot.hidden = true;
@@ -1875,7 +1976,7 @@ async function handleGoogleCredential(response) {
   const errEl = document.getElementById('auth-err');
   try {
     const res = await api('/auth/google', { method: 'POST', body: { credential: response.credential } });
-    setSession(res.token, res.user);
+    setSession(res.user);
     toast(`Welcome, ${res.user.username}!`);
     location.hash = '#/me';
   } catch (err) {
@@ -1930,6 +2031,9 @@ function renderLogin() {
               <input id="f-password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
               <button type="button" class="pw-toggle" id="pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
             </div>
+            ${mode === 'register'
+              ? `<p class="pw-hint">At least 8 characters, with one capital letter and one special character.</p>`
+              : ''}
           </div>
           <button class="btn btn-accent" style="width:100%" type="submit">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
         </form>
@@ -1981,7 +2085,7 @@ function renderLogin() {
             },
           });
         }
-        setSession(res.token, res.user);
+        setSession(res.user);
         toast(`Welcome, ${res.user.username}!`);
         location.hash = '#/me';
       } catch (err) {
@@ -2148,11 +2252,14 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
 
 window.addEventListener('hashchange', route);
 renderNav();
+updateVerifyBanner();
 route();
 
-// Validate stored session in the background; drop it if invalid.
-if (state.token) {
-  api('/auth/me').catch(() => logout());
+// Validate the session cookie in the background; drop cached user if it's gone.
+if (state.user) {
+  api('/auth/me')
+    .then((res) => setSession(res.user))
+    .catch(() => logout());
 }
 
 // Keep the notifications badge current: once now, then poll periodically.

@@ -131,6 +131,17 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_list_items_list ON list_items(list_id, position);
+
+  -- Pending email-verification codes (one active code per user). The code
+  -- itself is stored hashed; we track expiry and a failed-attempt count so a
+  -- 6-digit code can't be brute-forced.
+  CREATE TABLE IF NOT EXISTS email_verifications (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    code_hash  TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 // --- Migrations for databases created before a column existed ---
@@ -143,6 +154,12 @@ if (!userCols.includes('avatar_url')) {
 if (!userCols.includes('google_sub')) {
   db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
+}
+// Email verification. Grandfather in any accounts that predate this feature so
+// existing users aren't suddenly flagged unverified.
+if (!userCols.includes('email_verified')) {
+  db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0');
+  db.exec('UPDATE users SET email_verified = 1');
 }
 
 export default db;

@@ -20,6 +20,8 @@ before(async () => {
   process.env.SC_AVATARS_DIR = join(tmp, 'avatars');
   process.env.JWT_SECRET = 'test-secret';
   process.env.SC_DISABLE_RATE_LIMIT = '1'; // suite fires many requests from one IP
+  process.env.SC_DISABLE_EMAIL_DNS = '1'; // don't do DNS lookups during tests
+  process.env.SC_MAIL_TRANSPORT = 'memory'; // capture emails instead of sending them
 
   // Import AFTER env is set so db.js/auth.js pick up the temp paths.
   const { default: app } = await import('../server/app.js');
@@ -62,13 +64,26 @@ async function req(method, path, { token, body } = {}) {
 }
 
 let seq = 0;
-async function makeUser() {
+async function makeUser({ verified = true } = {}) {
   const username = `u${Date.now().toString(36)}${seq++}`;
   const r = await req('POST', '/api/auth/register', {
-    body: { username, email: `${username}@example.com`, password: 'secret1' },
+    body: { username, email: `${username}@example.com`, password: 'Secret1!' },
   });
   assert.equal(r.status, 201, `register ${username}: ${JSON.stringify(r.body)}`);
-  return { username, token: r.body.token, id: r.body.user.id };
+  const user = { username, token: r.body.token, id: r.body.user.id };
+  // Most tests need a user who can post, so verify by default via the emailed code.
+  if (verified) {
+    const code = await verificationCodeFor(username);
+    const v = await req('POST', '/api/auth/verify', { token: user.token, body: { code } });
+    assert.equal(v.status, 200, `verify ${username}: ${JSON.stringify(v.body)}`);
+  }
+  return user;
+}
+
+async function verificationCodeFor(username) {
+  const { outbox } = await import('../server/mailer.js');
+  const msg = outbox.filter((m) => m.to === `${username}@example.com`).pop();
+  return msg ? msg.code : null;
 }
 
 function albumBody(source_id, overrides = {}) {
@@ -100,19 +115,38 @@ test('register returns a token and public user without password', async () => {
 
 test('register rejects bad input', async () => {
   const short = await req('POST', '/api/auth/register', {
-    body: { username: 'ok', email: 'a@b.com', password: 'secret1' },
+    body: { username: 'ok', email: 'a@b.com', password: 'Secret1!' },
   });
   assert.equal(short.status, 400); // username too short
-  const badpw = await req('POST', '/api/auth/register', {
-    body: { username: 'gooduser', email: 'g@b.com', password: '123' },
+  const badEmail = await req('POST', '/api/auth/register', {
+    body: { username: 'gooduser', email: 'not-an-email', password: 'Secret1!' },
   });
-  assert.equal(badpw.status, 400); // password too short
+  assert.equal(badEmail.status, 400); // malformed email
+});
+
+test('register enforces password strength (length, capital, special char)', async () => {
+  const who = { username: 'pwtester', email: 'pw@example.com' };
+  const tooShort = await req('POST', '/api/auth/register', { body: { ...who, password: 'Ab1!' } });
+  assert.equal(tooShort.status, 400);
+  assert.match(tooShort.body.error, /8 characters/);
+
+  const noCapital = await req('POST', '/api/auth/register', { body: { ...who, password: 'lowercase1!' } });
+  assert.equal(noCapital.status, 400);
+  assert.match(noCapital.body.error, /capital/i);
+
+  const noSpecial = await req('POST', '/api/auth/register', { body: { ...who, password: 'NoSpecial1' } });
+  assert.equal(noSpecial.status, 400);
+  assert.match(noSpecial.body.error, /special/i);
+
+  // A password meeting every rule is accepted.
+  const ok = await req('POST', '/api/auth/register', { body: { ...who, password: 'GoodPass1!' } });
+  assert.equal(ok.status, 201);
 });
 
 test('login works and rejects wrong password', async () => {
   const u = await makeUser();
   const ok = await req('POST', '/api/auth/login', {
-    body: { login: u.username, password: 'secret1' },
+    body: { login: u.username, password: 'Secret1!' },
   });
   assert.equal(ok.status, 200);
   assert.ok(ok.body.token);
@@ -138,6 +172,184 @@ test('malformed JSON body gets a clean 400, not an HTML 500', async () => {
   assert.equal(res.status, 400);
   const body = await res.json();
   assert.ok(body.error);
+});
+
+// ---------- security: headers, cookies, CSRF ----------
+test('responses carry hardening headers and a content security policy', async () => {
+  const res = await fetch(base + '/api/health');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  // The one inline <script> is allowed by hash, never via 'unsafe-inline'.
+  assert.match(csp, /script-src[^;]*'sha256-/);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
+});
+
+test('login sets an httpOnly session cookie plus a readable CSRF token', async () => {
+  const u = await makeUser();
+  const res = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login: u.username, password: 'Secret1!' }),
+  });
+  assert.equal(res.status, 200);
+  const cookies = res.headers.getSetCookie();
+  const session = cookies.find((c) => c.startsWith('sc_session='));
+  const csrf = cookies.find((c) => c.startsWith('sc_csrf='));
+  assert.ok(session, 'session cookie is set');
+  assert.match(session, /HttpOnly/i); // not reachable from JS → XSS can't steal it
+  assert.ok(csrf, 'csrf cookie is set');
+  assert.doesNotMatch(csrf, /HttpOnly/i); // must be readable so the SPA can echo it
+});
+
+test('CSRF: cookie-authenticated writes are blocked without the token, allowed with it', async () => {
+  const u = await makeUser();
+  const login = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login: u.username, password: 'Secret1!' }),
+  });
+  const jar = {};
+  for (const c of login.headers.getSetCookie()) {
+    const pair = c.split(';')[0];
+    const i = pair.indexOf('=');
+    jar[pair.slice(0, i)] = pair.slice(i + 1);
+  }
+  const cookieHeader = `sc_session=${jar.sc_session}; sc_csrf=${jar.sc_csrf}`;
+
+  // Forged request: rides the session cookie but omits the CSRF header → 403.
+  const forged = await fetch(base + '/api/lists', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+    body: JSON.stringify({ title: 'CSRF attempt' }),
+  });
+  assert.equal(forged.status, 403);
+
+  // Legit request from our own page: includes the matching token → succeeds.
+  const ok = await fetch(base + '/api/lists', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: cookieHeader,
+      'X-CSRF-Token': jar.sc_csrf,
+    },
+    body: JSON.stringify({ title: 'My list' }),
+  });
+  assert.equal(ok.status, 201);
+});
+
+test('Bearer-token API clients are exempt from CSRF (not cookie-borne)', async () => {
+  const u = await makeUser();
+  // No cookie, just the Authorization header — no CSRF token needed.
+  const r = await req('POST', '/api/lists', { token: u.token, body: { title: 'API list' } });
+  assert.equal(r.status, 201);
+});
+
+test('logout clears the session cookie', async () => {
+  const res = await fetch(base + '/api/auth/logout', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const cleared = res.headers.getSetCookie().find((c) => c.startsWith('sc_session='));
+  assert.ok(cleared, 'a Set-Cookie clearing the session is sent');
+  assert.match(cleared, /sc_session=;|Expires=Thu, 01 Jan 1970/i);
+});
+
+test('email validation: format check + DNS deliverability (with fake resolver)', async () => {
+  const { isValidEmailFormat, emailDomainDeliverable } = await import('../server/email.js');
+
+  assert.equal(isValidEmailFormat('user@example.com'), true);
+  assert.equal(isValidEmailFormat('not-an-email'), false);
+  assert.equal(isValidEmailFormat('missing@domain'), false); // no dotted domain
+  assert.equal(isValidEmailFormat('a@b.co'), true);
+
+  // Exercise the DNS path with an injected resolver so it never hits the network.
+  const prev = process.env.SC_DISABLE_EMAIL_DNS;
+  process.env.SC_DISABLE_EMAIL_DNS = '0';
+  try {
+    const hasMx = { resolveMx: async () => [{ exchange: 'mx.example.com', priority: 10 }], resolve: async () => [] };
+    assert.equal(await emailDomainDeliverable('user@example.com', hasMx), true);
+
+    // No MX but a plain host record still means mail can be delivered.
+    const enodata = Object.assign(new Error('no data'), { code: 'ENODATA' });
+    const aOnly = { resolveMx: async () => { throw enodata; }, resolve: async () => ['93.184.216.34'] };
+    assert.equal(await emailDomainDeliverable('user@example.com', aOnly), true);
+
+    // Nonexistent domain: both lookups say "no such domain" → invalid.
+    const nxdomain = Object.assign(new Error('not found'), { code: 'ENOTFOUND' });
+    const dead = { resolveMx: async () => { throw nxdomain; }, resolve: async () => { throw nxdomain; } };
+    assert.equal(await emailDomainDeliverable('user@totally-not-real-domain.invalid', dead), false);
+
+    // Resolver outage (unknown error) fails open so real users aren't blocked.
+    const outage = { resolveMx: async () => { throw new Error('ETIMEOUT'); }, resolve: async () => { throw new Error('ETIMEOUT'); } };
+    assert.equal(await emailDomainDeliverable('user@example.com', outage), true);
+  } finally {
+    process.env.SC_DISABLE_EMAIL_DNS = prev;
+  }
+});
+
+// ---------- email verification (6-digit code) ----------
+test('signup emails a 6-digit code; new accounts start unverified', async () => {
+  const u = await makeUser({ verified: false });
+  const me = await req('GET', '/api/auth/me', { token: u.token });
+  assert.equal(me.body.user.email_verified, false);
+  const code = await verificationCodeFor(u.username);
+  assert.match(String(code), /^\d{6}$/);
+});
+
+test('verify: wrong code is rejected, correct code verifies the account', async () => {
+  const u = await makeUser({ verified: false });
+  const code = await verificationCodeFor(u.username);
+  const wrong = code === '000000' ? '111111' : '000000';
+
+  const bad = await req('POST', '/api/auth/verify', { token: u.token, body: { code: wrong } });
+  assert.equal(bad.status, 400);
+
+  const ok = await req('POST', '/api/auth/verify', { token: u.token, body: { code } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.user.email_verified, true);
+
+  const me = await req('GET', '/api/auth/me', { token: u.token });
+  assert.equal(me.body.user.email_verified, true);
+});
+
+test('verify: too many wrong attempts burns the code (429)', async () => {
+  const u = await makeUser({ verified: false });
+  const code = await verificationCodeFor(u.username);
+  const wrong = code === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) {
+    await req('POST', '/api/auth/verify', { token: u.token, body: { code: wrong } });
+  }
+  const locked = await req('POST', '/api/auth/verify', { token: u.token, body: { code: wrong } });
+  assert.equal(locked.status, 429);
+});
+
+test('verify/resend issues a fresh working code', async () => {
+  const u = await makeUser({ verified: false });
+  const r = await req('POST', '/api/auth/verify/resend', { token: u.token });
+  assert.equal(r.status, 200);
+  const fresh = await verificationCodeFor(u.username);
+  const ok = await req('POST', '/api/auth/verify', { token: u.token, body: { code: fresh } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.user.email_verified, true);
+});
+
+test('unverified users cannot post until they verify their email', async () => {
+  const u = await makeUser({ verified: false });
+
+  // Every content-write endpoint should refuse with a 403 + machine-readable code.
+  const rate = await req('POST', '/api/entries', { token: u.token, body: albumBody('album:950') });
+  assert.equal(rate.status, 403);
+  assert.equal(rate.body.code, 'email_unverified');
+
+  const list = await req('POST', '/api/lists', { token: u.token, body: { title: 'Nope' } });
+  assert.equal(list.status, 403);
+
+  // After verifying, the same request goes through.
+  const code = await verificationCodeFor(u.username);
+  await req('POST', '/api/auth/verify', { token: u.token, body: { code } });
+  const ok = await req('POST', '/api/entries', { token: u.token, body: albumBody('album:950') });
+  assert.equal(ok.status, 201);
 });
 
 // ---------- entries (ratings) ----------

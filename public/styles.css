@@ -433,6 +433,27 @@ button { font-family: inherit; cursor: pointer; }
   padding: 6px 8px; border-radius: 6px;
 }
 .pw-toggle:hover { color: var(--text-strong); background: var(--bg-elev-2); }
+.pw-hint { margin: 6px 2px 0; font-size: 12px; line-height: 1.4; color: var(--text-dim); }
+
+/* "Verify your email" banner between the header and the main view. */
+/* An author display value beats the UA [hidden] rule, so hide it explicitly. */
+.verify-banner[hidden] { display: none; }
+.verify-banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 20px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  font-size: 14px;
+}
+.verify-banner .vb-text { flex: 1; min-width: 0; color: var(--text-strong); }
+.verify-banner .vb-close {
+  border: none; background: transparent; color: var(--text-dim);
+  font-size: 15px; line-height: 1; padding: 6px 8px; border-radius: 6px;
+}
+.verify-banner .vb-close:hover { color: var(--text-strong); background: var(--bg-elev-2); }
+@media (max-width: 640px) {
+  .verify-banner { padding: 10px 14px; gap: 8px; font-size: 13px; }
+}
 
 /* "or" divider + Google button area on the auth screen. */
 .google-slot { margin-top: 18px; }

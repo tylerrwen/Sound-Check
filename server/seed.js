@@ -11,10 +11,10 @@ import db from './db.js';
 const BASE = 'https://api.deezer.com';
 
 const SAMPLE_USERS = [
-  { username: 'ava_listens', email: 'ava@example.com', password: 'password1' },
-  { username: 'marcus_hifi', email: 'marcus@example.com', password: 'password1' },
-  { username: 'nina_notes', email: 'nina@example.com', password: 'password1' },
-  { username: 'devon_spins', email: 'devon@example.com', password: 'password1' },
+  { username: 'ava_listens', email: 'ava@example.com', password: 'Password1!' },
+  { username: 'marcus_hifi', email: 'marcus@example.com', password: 'Password1!' },
+  { username: 'nina_notes', email: 'nina@example.com', password: 'Password1!' },
+  { username: 'devon_spins', email: 'devon@example.com', password: 'Password1!' },
 ];
 
 // Curated album ratings. Each is looked up live on Deezer by artist + album.
@@ -73,7 +73,7 @@ function ensureUser(u) {
   if (existing) return existing;
   const hash = bcrypt.hashSync(u.password, 10);
   const info = db
-    .prepare('INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)')
+    .prepare('INSERT INTO users (username, email, password_hash, email_verified) VALUES (?, ?, ?, 1)')
     .run(u.username, u.email, hash);
   return db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
 }
