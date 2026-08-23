@@ -142,6 +142,42 @@ db.exec(`
     attempts   INTEGER NOT NULL DEFAULT 0,
     sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  -- Pending password-reset codes (one active code per user). Same anti-brute-
+  -- force shape as email verification: the code is stored hashed, with an expiry
+  -- and a failed-attempt count so a 6-digit code can't be guessed at scale.
+  CREATE TABLE IF NOT EXISTS password_resets (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    code_hash  TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Active login sessions. Each JWT carries a session id (its "jti"); a token is
+  -- only honored while its row lives here. This makes logout a real server-side
+  -- revocation (delete the row) rather than just dropping the cookie, and lets a
+  -- password reset sign every device out at once.
+  CREATE TABLE IF NOT EXISTS sessions (
+    id         TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+  -- Per-account login throttling. Complements the per-IP rate limiter: it tracks
+  -- consecutive failed logins for a single account and imposes a temporary,
+  -- progressively longer lockout so an attacker can't brute-force one user's
+  -- password even from many IPs. Auto-expires (locked_until), so a legitimate
+  -- user is never permanently locked out, and a success clears the row.
+  CREATE TABLE IF NOT EXISTS login_throttle (
+    user_id        INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    failed_count   INTEGER NOT NULL DEFAULT 0,
+    last_failed_at TEXT,
+    locked_until   TEXT
+  );
 `);
 
 // --- Migrations for databases created before a column existed ---

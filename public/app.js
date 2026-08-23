@@ -256,6 +256,103 @@ function openVerifyModal() {
   };
 }
 
+// Password reset — a two-step modal: request a code, then set a new password.
+function openForgotModal(prefill = '') {
+  modalRoot.hidden = false;
+  const close = () => { modalRoot.hidden = true; modalRoot.innerHTML = ''; };
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  // Step 1 — ask who they are and email a reset code.
+  const requestView = () => {
+    modalRoot.innerHTML = `
+      <div class="modal">
+        <h3 style="margin:0 0 6px">Reset your password</h3>
+        <p class="muted" style="margin:0 0 14px">Enter your email or username and we'll send a 6-digit reset code.</p>
+        <div class="form-error" id="fp-err"></div>
+        <div class="field">
+          <label>Email or username</label>
+          <input id="fp-login" autocomplete="username" value="${esc(prefill)}" />
+        </div>
+        <div class="actions">
+          <div class="spacer"></div>
+          <button class="btn btn-sm" id="fp-cancel" type="button">Cancel</button>
+          <button class="btn btn-accent btn-sm" id="fp-send" type="button">Send code</button>
+        </div>
+      </div>`;
+    const errEl = document.getElementById('fp-err');
+    const input = document.getElementById('fp-login');
+    input.focus();
+    document.getElementById('fp-cancel').onclick = close;
+    document.getElementById('fp-send').onclick = async () => {
+      errEl.textContent = '';
+      const login = input.value.trim();
+      if (!login) { errEl.textContent = 'Enter your email or username.'; return; }
+      try {
+        await api('/auth/forgot', { method: 'POST', body: { login } });
+        resetView(login);
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    };
+  };
+
+  // Step 2 — enter the emailed code and a new password.
+  const resetView = (login) => {
+    modalRoot.innerHTML = `
+      <div class="modal">
+        <h3 style="margin:0 0 6px">Enter your reset code</h3>
+        <p class="muted" style="margin:0 0 14px">If an account matches <strong>${esc(login)}</strong>, we've emailed a 6-digit code. Enter it with your new password.</p>
+        <div class="form-error" id="fp-err"></div>
+        <div class="field">
+          <label>Reset code</label>
+          <input id="fp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+                 placeholder="123456" style="letter-spacing:6px;font-size:20px;text-align:center" />
+        </div>
+        <div class="field">
+          <label>New password</label>
+          <div class="pw-wrap">
+            <input id="fp-password" type="password" autocomplete="new-password" />
+            <button type="button" class="pw-toggle" id="fp-pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
+          </div>
+          <p class="pw-hint">At least 8 characters, with one capital letter and one special character.</p>
+        </div>
+        <div class="actions">
+          <button class="btn btn-sm" id="fp-back" type="button">Back</button>
+          <div class="spacer"></div>
+          <button class="btn btn-accent btn-sm" id="fp-submit" type="button">Reset password</button>
+        </div>
+      </div>`;
+    const errEl = document.getElementById('fp-err');
+    const codeEl = document.getElementById('fp-code');
+    const pwInput = document.getElementById('fp-password');
+    const pwToggle = document.getElementById('fp-pw-toggle');
+    codeEl.focus();
+    pwToggle.onclick = () => {
+      const show = pwInput.type === 'password';
+      pwInput.type = show ? 'text' : 'password';
+      pwToggle.textContent = show ? 'Hide' : 'Show';
+      pwToggle.setAttribute('aria-pressed', String(show));
+    };
+    document.getElementById('fp-back').onclick = () => requestView();
+    document.getElementById('fp-submit').onclick = async () => {
+      errEl.textContent = '';
+      try {
+        await api('/auth/reset', {
+          method: 'POST',
+          body: { login, code: codeEl.value.trim(), password: pwInput.value },
+        });
+        close();
+        toast('Password reset ✓ Please sign in.');
+        location.hash = '#/login';
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    };
+  };
+
+  requestView();
+}
+
 async function logout() {
   try { await api('/auth/logout', { method: 'POST' }); } catch {}
   state.user = null;
@@ -2037,6 +2134,9 @@ function renderLogin() {
           </div>
           <button class="btn btn-accent" style="width:100%" type="submit">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
         </form>
+        ${mode === 'login'
+          ? `<button type="button" class="linklike" id="forgot-link">Forgot password?</button>`
+          : ''}
         <div class="google-slot" id="google-slot" hidden>
           <div class="or-divider"><span>or</span></div>
           <div id="gbtn"></div>
@@ -2058,6 +2158,11 @@ function renderLogin() {
       pwToggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
       pwInput.focus();
     };
+
+    const forgotLink = document.getElementById('forgot-link');
+    if (forgotLink) {
+      forgotLink.onclick = () => openForgotModal(document.getElementById('f-login')?.value || '');
+    }
 
     mountGoogleButton();
 

@@ -44,6 +44,9 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   Ethereal test inbox in dev) that the user confirms to verify ownership.
   **Posting (ratings, reviews, comments, lists) is blocked until verified**; codes
   expire and lock out after too many wrong tries.
+- **Password reset** — a "Forgot password?" flow emails a 6-digit code (same
+  hardened design: hashed, expiring, attempt-locked). The request step never
+  reveals whether an account exists, so it can't be used to enumerate users.
 
 ## Getting started
 
@@ -71,7 +74,9 @@ Use `npm run dev` to auto-restart on file changes.
 | `SMTP_*`, `MAIL_FROM` | SMTP server for sending verification codes (`SMTP_HOST`/`PORT`/`USER`/`PASS`/`SECURE`). Leave blank to use a dev Ethereal test inbox (a preview link is logged). |
 
 Abuse-prone endpoints (login, register, avatar upload, commenting) are rate-limited
-per IP. Set `SC_DISABLE_RATE_LIMIT=1` to turn that off (used by the test suite).
+per IP. Set `SC_DISABLE_RATE_LIMIT=1` to turn that off (used by the test suite). Login
+also has a per-account lockout after repeated failures; it's keyed per user (not per
+IP), auto-expires, and stays on regardless of that flag.
 
 > Music data comes from the **Deezer public API**, which needs no key or account —
 > there's nothing to configure.
@@ -96,6 +101,8 @@ sound-check-web/
 │  ├─ index.html   app shell
 │  ├─ styles.css   dark, music-first theme
 │  └─ app.js       the whole single-page app (router, views, rating modal)
+├─ scripts/
+│  └─ security-demo.mjs  live proof of the CSP/CSRF/verify-gate controls
 └─ data/           SQLite database (created on first run, git-ignored)
 ```
 
@@ -106,6 +113,8 @@ sound-check-web/
 | POST   | `/api/auth/register`          | –    | Create an account                |
 | POST   | `/api/auth/login`             | –    | Log in                           |
 | POST   | `/api/auth/logout`            | –    | Clear the session cookie         |
+| POST   | `/api/auth/forgot`            | –    | Email a password-reset code      |
+| POST   | `/api/auth/reset`             | –    | Set a new password using the code |
 | GET    | `/api/auth/me`                | ✓    | Current user                     |
 | POST   | `/api/auth/verify`            | ✓    | Confirm the 6-digit email code   |
 | POST   | `/api/auth/verify/resend`     | ✓    | Email a fresh verification code  |
@@ -143,6 +152,9 @@ This project treats security as a first-class feature. Highlights:
 
 - **Sessions in `httpOnly` cookies** (`SameSite=Lax`, `Secure` in production) so a
   cross-site script can't read the token — with `Bearer` still supported for API clients.
+- **Revocable sessions** — each token is backed by a server-side session row, so
+  logout truly kills the token (not just the cookie) and a password reset signs
+  every device out.
 - **CSRF protection** via a double-submit token, enforced (constant-time) on
   cookie-authenticated writes; `Bearer`-only requests are exempt by design.
 - **Strict Content-Security-Policy** with **no `'unsafe-inline'` scripts** — the one
@@ -152,10 +164,71 @@ This project treats security as a first-class feature. Highlights:
 - **Password-strength rules** at signup (min 8 chars, a capital letter, and a
   special character) and **email validation** that checks both format and that
   the domain can actually receive mail (MX/A DNS lookup).
-- bcrypt password hashing, parameterized SQL, per-IP rate limiting, and
-  server-side ownership checks (with tests) round it out.
+- **Brute-force defense** — per-IP rate limiting *plus* a per-account login
+  lockout with progressive backoff (auto-expiring, so real users are never
+  permanently locked, and a reset lifts it).
+- bcrypt password hashing, parameterized SQL, and server-side ownership checks
+  (with tests) round it out.
 
 The full threat model, mapped to the OWASP Top 10, is in **[`SECURITY.md`](SECURITY.md)**.
+
+### See the controls fire
+
+These aren't just claims in a doc — `npm run security-demo` boots the real app
+against a throwaway database and exercises each control with live HTTP requests,
+so you can watch them pass (and re-run it yourself):
+
+```
+$ npm run security-demo
+
+1. Hardening headers & Content-Security-Policy
+  ✓ X-Frame-Options: DENY (clickjacking blocked)
+  ✓ X-Content-Type-Options: nosniff
+  ✓ CSP default-src is 'self'
+  ✓ CSP object-src 'none'
+  ✓ script-src has NO 'unsafe-inline' (uses a sha256 hash instead)
+  ✓ script-src pins the inline bootstrap by sha256 hash
+
+2. CSRF protection (double-submit token)
+  ✓ registered → httpOnly sc_session cookie issued
+  POST /api/auth/logout  (cookie, no X-CSRF-Token)  →  403 {"error":"Invalid or missing CSRF token."}
+  ✓ write blocked without a CSRF token (403)
+  POST /api/auth/logout  (cookie + matching X-CSRF-Token)  →  200
+  ✓ same write allowed with the matching token (200)
+
+3. Email-verification gate on posting (Broken Access Control)
+  ✓ new account starts email_verified: false
+  POST /api/entries  (unverified)  →  403 {"error":"...","code":"email_unverified"}
+  ✓ posting blocked: 403 code 'email_unverified'
+  ✓ email verified with the code
+  POST /api/entries  (after verifying)  →  201
+  ✓ same post now succeeds (201)
+
+4. Password reset — emailed code, no account enumeration
+  POST /api/auth/forgot  (real account)     →  200 {"ok":true}
+  POST /api/auth/forgot  (unknown account)  →  200 {"ok":true}
+  ✓ identical response for real vs unknown account (no enumeration)
+  ✓ reset accepted with the emailed code (200)
+  POST /api/auth/login  (old password)  →  401
+  POST /api/auth/login  (new password)  →  200
+  ✓ old password rejected, new password works
+
+5. Server-side session revocation
+  GET  /api/auth/me     (before logout)  →  200
+  ✓ token works before logout
+  GET  /api/auth/me     (same token, after logout)  →  401
+  ✓ the SAME token is dead after logout (revoked, not just un-cookied)
+
+6. Per-account login lockout (brute-force defense)
+  5× POST /api/auth/login  (wrong password)  →  [401, 401, 401, 401, 401]
+  POST /api/auth/login  (CORRECT password now)  →  429 (Retry-After: 30s)
+  ✓ account locked after 5 failures — even the correct password is refused (429)
+
+  ALL CONTROLS VERIFIED ✓
+```
+
+The same controls, plus server-side ownership checks, are covered by the
+automated suite in [`test/api.test.js`](test/api.test.js) (`npm test`).
 
 ## Notes
 

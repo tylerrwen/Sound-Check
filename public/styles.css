@@ -435,6 +435,21 @@ button { font-family: inherit; cursor: pointer; }
 .pw-toggle:hover { color: var(--text-strong); background: var(--bg-elev-2); }
 .pw-hint { margin: 6px 2px 0; font-size: 12px; line-height: 1.4; color: var(--text-dim); }
 
+/* Text-only "Forgot password?" affordance under the sign-in form. */
+.linklike {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.linklike:hover { color: var(--text-strong); }
+
 /* "Verify your email" banner between the header and the main view. */
 /* An author display value beats the UA [hidden] rule, so hide it explicitly. */
 .verify-banner[hidden] { display: none; }

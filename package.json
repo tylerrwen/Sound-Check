@@ -8,7 +8,8 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "seed": "node server/seed.js",
-    "test": "node --test"
+    "test": "node --test",
+    "security-demo": "node scripts/security-demo.mjs"
   },
   "engines": {
     "node": ">=20"

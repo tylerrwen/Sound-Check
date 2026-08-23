@@ -20,6 +20,11 @@ place — mapped to the [OWASP Top 10](https://owasp.org/www-project-top-ten/).
 - Sessions are **JWTs** delivered in an **`httpOnly`, `SameSite=Lax`** cookie —
   `Secure` in production. Because it's `httpOnly`, a successful XSS still can't
   read or exfiltrate the token (defense in depth behind the CSP below).
+- **Sessions are revocable.** Each JWT carries a session id (its `jti`) backed by
+  a server-side `sessions` row, and a token is only honored while that row exists.
+  So **logout is a real revocation** — the token is dead afterward, not merely
+  un-cookied — and a **password reset deletes every session for the user** (logs
+  all devices out). Expired rows are swept opportunistically.
 - API/automation clients may instead send the token as a `Bearer` header.
 - **Password-strength rules** at registration: at least 8 characters, one
   uppercase letter, and one special character (validated server-side).
@@ -35,6 +40,13 @@ place — mapped to the [OWASP Top 10](https://owasp.org/www-project-top-ten/).
   **Content-writing endpoints (ratings, reviews, comments, lists, favorites)
   require a verified email**, enforced server-side via a `requireVerified`
   middleware — the client-side nudge is only UX.
+- **Password reset** uses the same hardened, emailed-code design: a random
+  6-digit code stored only as a SHA-256 hash, expiring after 15 minutes and
+  locking after 5 wrong attempts, with the request endpoint rate-limited. The
+  "forgot password" request **always responds identically** whether or not the
+  account exists, so it can't be used to enumerate registered emails; a
+  successful reset also burns the code and marks the email verified (receiving
+  it proves ownership).
 - A signing secret (`JWT_SECRET`) is **mandatory in production** — the server
   refuses to boot with the insecure development default.
 
@@ -73,16 +85,25 @@ place — mapped to the [OWASP Top 10](https://owasp.org/www-project-top-ten/).
 ### Abuse / rate limiting
 - Login, registration, avatar upload, and commenting are **rate-limited per IP**
   (fixed-window) to blunt brute-force and spam.
+- Login additionally has a **per-account lockout**: after 5 consecutive failures,
+  each further attempt locks that account for a progressively longer window
+  (30s, doubling, capped at 15 min) — so an attacker can't brute-force one user's
+  password by rotating IPs. The lockout **auto-expires** (a legitimate user is
+  never permanently locked), a successful login clears it, and a password reset
+  lifts it. The response carries a `Retry-After` header. Only real accounts are
+  tracked — and because the lock is temporary, it can't be abused to permanently
+  deny a victim access to their own account.
 
 ### File uploads
 - Avatars are accepted only as `data:` URLs with an allow-listed image MIME type,
   size-capped (2 MB), and written with a server-controlled filename.
 
 ## Known limitations / non-goals
-- No multi-factor auth or password reset yet (see the project roadmap — these
-  are the next hardening tier).
-- JWTs are stateless, so logout clears the cookie but doesn't server-side revoke
-  an already-issued token before expiry. A revocable session store is future work.
+- No multi-factor auth yet (see the project roadmap — the next hardening tier).
+- Registration reports "username or email already taken," which is a deliberate
+  usability-vs-privacy tradeoff: it lets a visitor probe whether an address is
+  registered (account enumeration). Login is written to *not* leak this (one
+  generic error for bad user or bad password). Rate limiting blunts bulk probing.
 - Music metadata comes from the public Deezer API; no secrets are involved.
 
 ## Reporting

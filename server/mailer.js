@@ -83,3 +83,19 @@ export async function sendVerificationEmail({ to, code, username }) {
   // `meta.code` lets the in-memory (test) transport read the code back easily.
   await send({ to, subject, text, html, meta: { code } });
 }
+
+export async function sendPasswordResetEmail({ to, code, username }) {
+  const subject = 'Reset your Sound-Check password';
+  const text =
+    `Hi ${username},\n\nUse this code to reset your Sound-Check password: ${code}. ` +
+    `It expires in 15 minutes.\n\nIf you didn't request a reset, you can safely ignore this email — ` +
+    `your password won't change.`;
+  const html = `
+    <div style="font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:440px;margin:auto">
+      <h2 style="margin:0 0 8px">Reset your password</h2>
+      <p style="color:#444;margin:0 0 16px">Hi ${username}, enter this code to set a new Sound-Check password:</p>
+      <div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px 0;text-align:center;background:#f4f4f5;border-radius:10px">${code}</div>
+      <p style="color:#888;font-size:13px;margin:16px 0 0">This code expires in 15 minutes. If you didn't request a reset, you can ignore this email — your password won't change.</p>
+    </div>`;
+  await send({ to, subject, text, html, meta: { code } });
+}

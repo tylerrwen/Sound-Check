@@ -86,6 +86,14 @@ async function verificationCodeFor(username) {
   return msg ? msg.code : null;
 }
 
+// The most recent *password-reset* code emailed to a user (distinct from the
+// verification code, which shares the outbox — so filter on the subject).
+async function resetCodeFor(email) {
+  const { outbox } = await import('../server/mailer.js');
+  const msg = outbox.filter((m) => m.to === email && /reset/i.test(m.subject)).pop();
+  return msg ? msg.code : null;
+}
+
 function albumBody(source_id, overrides = {}) {
   return {
     source_id,
@@ -154,6 +162,51 @@ test('login works and rejects wrong password', async () => {
     body: { login: u.username, password: 'wrong' },
   });
   assert.equal(bad.status, 401);
+});
+
+test('repeated failed logins lock the account (per-account lockout)', async () => {
+  const u = await makeUser();
+  // Free attempts (1–4) are rejected with 401 but don't lock yet.
+  for (let i = 0; i < 4; i++) {
+    const r = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Wrong1!' } });
+    assert.equal(r.status, 401);
+  }
+  // The 5th failure trips the lockout window.
+  const trip = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Wrong1!' } });
+  assert.equal(trip.status, 401);
+
+  // Now locked: even the CORRECT password is refused with 429 + Retry-After.
+  const locked = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } });
+  assert.equal(locked.status, 429);
+});
+
+test('a successful login clears the failed-attempt counter', async () => {
+  const u = await makeUser();
+  // A few failures, but a success in between resets the count so it never locks.
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < 4; i++) {
+      await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Wrong1!' } });
+    }
+    const ok = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } });
+    assert.equal(ok.status, 200);
+  }
+});
+
+test('password reset lifts an active login lockout', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+  for (let i = 0; i < 5; i++) {
+    await req('POST', '/api/auth/login', { body: { login: email, password: 'Wrong1!' } });
+  }
+  assert.equal((await req('POST', '/api/auth/login', { body: { login: email, password: 'Secret1!' } })).status, 429);
+
+  await req('POST', '/api/auth/forgot', { body: { login: email } });
+  const code = await resetCodeFor(email);
+  await req('POST', '/api/auth/reset', { body: { login: email, code, password: 'Brand2New!' } });
+
+  // The reset cleared the lockout, so the new password logs in immediately.
+  const after = await req('POST', '/api/auth/login', { body: { login: email, password: 'Brand2New!' } });
+  assert.equal(after.status, 200);
 });
 
 test('protected routes reject missing/invalid tokens', async () => {
@@ -255,6 +308,35 @@ test('logout clears the session cookie', async () => {
   assert.match(cleared, /sc_session=;|Expires=Thu, 01 Jan 1970/i);
 });
 
+test('logout revokes the token server-side (not just the cookie)', async () => {
+  const u = await makeUser();
+  // The token works...
+  const before = await req('GET', '/api/auth/me', { token: u.token });
+  assert.equal(before.status, 200);
+  // ...until we log out, after which the *same* token is dead.
+  const out = await req('POST', '/api/auth/logout', { token: u.token });
+  assert.equal(out.status, 200);
+  const after = await req('GET', '/api/auth/me', { token: u.token });
+  assert.equal(after.status, 401);
+});
+
+test('password reset revokes all existing sessions', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+  assert.equal((await req('GET', '/api/auth/me', { token: u.token })).status, 200);
+
+  await req('POST', '/api/auth/forgot', { body: { login: email } });
+  const code = await resetCodeFor(email);
+  const reset = await req('POST', '/api/auth/reset', {
+    body: { login: email, code, password: 'Brand2New!' },
+  });
+  assert.equal(reset.status, 200);
+
+  // The token issued before the reset no longer works — every device is signed out.
+  const after = await req('GET', '/api/auth/me', { token: u.token });
+  assert.equal(after.status, 401);
+});
+
 test('email validation: format check + DNS deliverability (with fake resolver)', async () => {
   const { isValidEmailFormat, emailDomainDeliverable } = await import('../server/email.js');
 
@@ -350,6 +432,81 @@ test('unverified users cannot post until they verify their email', async () => {
   await req('POST', '/api/auth/verify', { token: u.token, body: { code } });
   const ok = await req('POST', '/api/entries', { token: u.token, body: albumBody('album:950') });
   assert.equal(ok.status, 201);
+});
+
+test('password reset: forgot emails a code, reset sets a new password', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+
+  const forgot = await req('POST', '/api/auth/forgot', { body: { login: email } });
+  assert.equal(forgot.status, 200);
+  assert.equal(forgot.body.ok, true);
+
+  const code = await resetCodeFor(email);
+  assert.match(String(code), /^\d{6}$/);
+
+  const reset = await req('POST', '/api/auth/reset', {
+    body: { login: email, code, password: 'Brand2New!' },
+  });
+  assert.equal(reset.status, 200);
+
+  // Old password no longer works; the new one does.
+  const oldLogin = await req('POST', '/api/auth/login', { body: { login: email, password: 'Secret1!' } });
+  assert.equal(oldLogin.status, 401);
+  const newLogin = await req('POST', '/api/auth/login', { body: { login: email, password: 'Brand2New!' } });
+  assert.equal(newLogin.status, 200);
+});
+
+test('password reset: forgot never reveals whether an account exists', async () => {
+  const r = await req('POST', '/api/auth/forgot', { body: { login: 'nobody@nowhere.example' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { ok: true });
+});
+
+test('password reset: a wrong code is rejected and does not change the password', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+  await req('POST', '/api/auth/forgot', { body: { login: email } });
+  const code = await resetCodeFor(email);
+  const wrong = code === '000000' ? '111111' : '000000';
+
+  const bad = await req('POST', '/api/auth/reset', {
+    body: { login: email, code: wrong, password: 'Brand2New!' },
+  });
+  assert.equal(bad.status, 400);
+
+  // Original password still valid.
+  const login = await req('POST', '/api/auth/login', { body: { login: email, password: 'Secret1!' } });
+  assert.equal(login.status, 200);
+});
+
+test('password reset: too many wrong attempts lock the code (429)', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+  await req('POST', '/api/auth/forgot', { body: { login: email } });
+  const code = await resetCodeFor(email);
+  const wrong = code === '000000' ? '111111' : '000000';
+
+  for (let i = 0; i < 5; i++) {
+    await req('POST', '/api/auth/reset', { body: { login: email, code: wrong, password: 'Brand2New!' } });
+  }
+  const locked = await req('POST', '/api/auth/reset', {
+    body: { login: email, code, password: 'Brand2New!' },
+  });
+  assert.equal(locked.status, 429);
+});
+
+test('password reset: enforces password strength on the new password', async () => {
+  const u = await makeUser();
+  const email = `${u.username}@example.com`;
+  await req('POST', '/api/auth/forgot', { body: { login: email } });
+  const code = await resetCodeFor(email);
+
+  const weak = await req('POST', '/api/auth/reset', {
+    body: { login: email, code, password: 'short' },
+  });
+  assert.equal(weak.status, 400);
+  assert.match(weak.body.error, /8 characters|capital|special/);
 });
 
 // ---------- entries (ratings) ----------

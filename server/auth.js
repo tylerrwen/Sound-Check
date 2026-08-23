@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import db from './db.js';
 import { rateLimit } from './rateLimit.js';
 import { isValidEmailFormat, emailDomainDeliverable } from './email.js';
-import { sendVerificationEmail } from './mailer.js';
+import { sendVerificationEmail, sendPasswordResetEmail } from './mailer.js';
 import crypto from 'node:crypto';
 
 const router = Router();
@@ -15,9 +15,25 @@ const isProd = process.env.NODE_ENV === 'production';
 
 const CODE_TTL_MS = 10 * 60 * 1000; // verification codes live for 10 minutes
 const MAX_VERIFY_ATTEMPTS = 5; // then the code is burned and a new one is needed
+const RESET_TTL_MS = 15 * 60 * 1000; // password-reset codes live for 15 minutes
+const MAX_RESET_ATTEMPTS = 5;
+// Per-account login lockout: after this many consecutive failures, each further
+// failure locks the account for a progressively longer (but capped) window.
+const LOGIN_FREE_ATTEMPTS = 5;
+const LOGIN_LOCK_BASE_MS = 30 * 1000; // 30s on the first lock…
+const LOGIN_LOCK_MAX_MS = 15 * 60 * 1000; // …doubling up to 15 minutes.
 
 function hashCode(code) {
   return crypto.createHash('sha256').update(String(code)).digest('hex');
+}
+
+// Single source of truth for password-strength rules (used by register + reset).
+// Returns a human-readable problem string, or null if the password is acceptable.
+function passwordProblem(password) {
+  if (password.length < 8) return 'Password must be at least 8 characters.';
+  if (!/[A-Z]/.test(password)) return 'Password must include at least one capital letter.';
+  if (!/[^A-Za-z0-9]/.test(password)) return 'Password must include at least one special character.';
+  return null;
 }
 
 // Generate a fresh 6-digit code, store it hashed (with a 10-min expiry, attempts
@@ -37,6 +53,25 @@ async function issueVerificationCode(user) {
   } catch (err) {
     // Don't fail the request if mail is down — the user can hit "resend".
     console.error('Verification email failed to send:', err.message);
+  }
+}
+
+// Generate a fresh password-reset code, store it hashed (15-min expiry, attempts
+// reset), and email it. Replaces any pending reset code for the user.
+async function issueResetCode(user) {
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
+  db.prepare(
+    `INSERT INTO password_resets (user_id, code_hash, expires_at, attempts, sent_at)
+     VALUES (?, ?, ?, 0, datetime('now'))
+     ON CONFLICT(user_id) DO UPDATE SET
+       code_hash = excluded.code_hash, expires_at = excluded.expires_at,
+       attempts = 0, sent_at = datetime('now')`
+  ).run(user.id, hashCode(code), expiresAt);
+  try {
+    await sendPasswordResetEmail({ to: user.email, code, username: user.username });
+  } catch (err) {
+    console.error('Password-reset email failed to send:', err.message);
   }
 }
 
@@ -88,6 +123,8 @@ const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'To
 const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 15, message: 'Too many accounts created from here. Please try again later.' });
 const avatarLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 30, message: 'Too many uploads. Please try again later.' });
 const resendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many code requests. Please wait a few minutes.' });
+const forgotLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many reset requests. Please wait a few minutes.' });
+const resetLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: 'Too many attempts. Please wait a few minutes.' });
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // SC_AVATARS_DIR lets tests write uploads to a throwaway directory.
@@ -105,10 +142,70 @@ function clearAvatarFiles(userId) {
   }
 }
 
-function sign(user) {
+// Open a session: record a server-side row and mint a JWT whose id ("jti") is
+// that row's key. The token is only valid while the row exists, so logout / reset
+// can revoke it. Opportunistically sweeps expired rows so the table stays small.
+function createSession(user) {
+  db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
+  const sid = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE).toISOString();
+  db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(sid, user.id, expiresAt);
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, {
     expiresIn: TOKEN_TTL,
+    jwtid: sid,
   });
+}
+
+// Verify a token's signature *and* that its session is still live. Returns the
+// decoded payload, or null if the signature is bad or the session was revoked.
+function verifySession(token) {
+  if (!token) return null;
+  let payload;
+  try {
+    payload = jwt.verify(token, JWT_SECRET);
+  } catch {
+    return null;
+  }
+  if (!payload.jti) return null;
+  const session = db.prepare('SELECT expires_at FROM sessions WHERE id = ?').get(payload.jti);
+  if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
+  return payload;
+}
+
+// --- Per-account login lockout --------------------------------------------
+
+// Milliseconds remaining on an active lockout for this account (0 if not locked).
+function loginLockRemainingMs(userId) {
+  const row = db.prepare('SELECT locked_until FROM login_throttle WHERE user_id = ?').get(userId);
+  if (!row?.locked_until) return 0;
+  return Math.max(0, new Date(row.locked_until).getTime() - Date.now());
+}
+
+// Record a failed login and, once past the free-attempt budget, (re)arm a lockout
+// whose length grows with each further failure. Returns ms of lockout just set.
+function recordLoginFailure(userId) {
+  const row = db.prepare('SELECT failed_count FROM login_throttle WHERE user_id = ?').get(userId);
+  const failed = (row?.failed_count || 0) + 1;
+  let lockMs = 0;
+  let lockedUntil = null;
+  if (failed >= LOGIN_FREE_ATTEMPTS) {
+    lockMs = Math.min(LOGIN_LOCK_BASE_MS * 2 ** (failed - LOGIN_FREE_ATTEMPTS), LOGIN_LOCK_MAX_MS);
+    lockedUntil = new Date(Date.now() + lockMs).toISOString();
+  }
+  db.prepare(
+    `INSERT INTO login_throttle (user_id, failed_count, last_failed_at, locked_until)
+     VALUES (?, ?, datetime('now'), ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       failed_count = excluded.failed_count,
+       last_failed_at = excluded.last_failed_at,
+       locked_until = excluded.locked_until`
+  ).run(userId, failed, lockedUntil);
+  return lockMs;
+}
+
+// A successful login (or a password reset) wipes the failure history.
+function clearLoginFailures(userId) {
+  db.prepare('DELETE FROM login_throttle WHERE user_id = ?').run(userId);
 }
 
 function publicUser(user) {
@@ -136,16 +233,14 @@ function uniqueUsername(seed) {
   return name;
 }
 
-// Middleware: attaches req.user if a valid Bearer token is present.
+// Middleware: attaches req.user for a valid, un-revoked session token.
 export function authRequired(req, res, next) {
   const token = tokenFrom(req);
   if (!token) return res.status(401).json({ error: 'Not authenticated' });
-  try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired session' });
-  }
+  const payload = verifySession(token);
+  if (!payload) return res.status(401).json({ error: 'Invalid or expired session' });
+  req.user = payload;
+  next();
 }
 
 // Middleware: gate an action behind a verified email. Runs after authRequired.
@@ -165,10 +260,8 @@ export function requireVerified(req, res, next) {
 // Middleware: attaches req.user if a valid token is present, otherwise continues
 // anonymously. For endpoints that are public but personalize when signed in.
 export function authOptional(req, res, next) {
-  const token = tokenFrom(req);
-  if (token) {
-    try { req.user = jwt.verify(token, JWT_SECRET); } catch {}
-  }
+  const payload = verifySession(tokenFrom(req));
+  if (payload) req.user = payload;
   next();
 }
 
@@ -186,15 +279,8 @@ router.post('/register', registerLimiter, async (req, res) => {
   if (!(await emailDomainDeliverable(email))) {
     return res.status(400).json({ error: "We couldn't find that email's domain — please check the address." });
   }
-  if (password.length < 8) {
-    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-  }
-  if (!/[A-Z]/.test(password)) {
-    return res.status(400).json({ error: 'Password must include at least one capital letter.' });
-  }
-  if (!/[^A-Za-z0-9]/.test(password)) {
-    return res.status(400).json({ error: 'Password must include at least one special character.' });
-  }
+  const pwProblem = passwordProblem(password);
+  if (pwProblem) return res.status(400).json({ error: pwProblem });
 
   const exists = db
     .prepare('SELECT 1 FROM users WHERE username = ? OR email = ?')
@@ -210,7 +296,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   // New accounts start unverified; email them a code to confirm ownership.
   await issueVerificationCode(user);
 
-  const token = sign(user);
+  const token = createSession(user);
   setSessionCookies(res, token);
   res.status(201).json({ token, user: publicUser(user) });
 });
@@ -222,17 +308,101 @@ router.post('/login', loginLimiter, (req, res) => {
   const user = db
     .prepare('SELECT * FROM users WHERE lower(username) = ? OR email = ?')
     .get(login, login);
-  if (!user || !user.password_hash || !bcrypt.compareSync(password, user.password_hash)) {
+
+  // Per-account lockout: if this account is inside a lockout window, refuse before
+  // even checking the password (so the lockout can't be worn down by guessing).
+  if (user) {
+    const remaining = loginLockRemainingMs(user.id);
+    if (remaining > 0) {
+      const mins = Math.ceil(remaining / 60000);
+      res.set('Retry-After', String(Math.ceil(remaining / 1000)));
+      return res.status(429).json({
+        error: `Too many failed logins for this account. Try again in about ${mins} minute${mins === 1 ? '' : 's'}.`,
+      });
+    }
+  }
+
+  const good = user && user.password_hash && bcrypt.compareSync(password, user.password_hash);
+  if (!good) {
+    if (user) recordLoginFailure(user.id); // only real accounts are tracked
     return res.status(401).json({ error: 'Incorrect username/email or password.' });
   }
-  const token = sign(user);
+
+  clearLoginFailures(user.id);
+  const token = createSession(user);
   setSessionCookies(res, token);
   res.json({ token, user: publicUser(user) });
 });
 
-// POST /api/auth/logout  — clear the session (and CSRF) cookies
+// POST /api/auth/logout  — revoke the session server-side, then clear cookies.
 router.post('/logout', (req, res) => {
+  const payload = verifySession(tokenFrom(req));
+  if (payload?.jti) db.prepare('DELETE FROM sessions WHERE id = ?').run(payload.jti);
   clearSessionCookies(res);
+  res.json({ ok: true });
+});
+
+// POST /api/auth/forgot  — request a password-reset code by email.
+// Always responds { ok: true } regardless of whether the account exists, so this
+// endpoint can't be used to enumerate which emails/usernames are registered.
+router.post('/forgot', forgotLimiter, async (req, res) => {
+  const login = String(req.body?.login || '').trim().toLowerCase();
+  if (login) {
+    const user = db
+      .prepare('SELECT * FROM users WHERE lower(username) = ? OR email = ?')
+      .get(login, login);
+    // Only real accounts with a password get a code (Google-only accounts have
+    // no password to reset). Failures are swallowed inside issueResetCode.
+    if (user && user.password_hash) await issueResetCode(user);
+  }
+  res.json({ ok: true });
+});
+
+// POST /api/auth/reset  — set a new password using the emailed code.
+router.post('/reset', resetLimiter, (req, res) => {
+  const login = String(req.body?.login || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').trim();
+  const password = String(req.body?.password || '');
+
+  // One generic message for every "the code doesn't work" case, so nothing leaks
+  // about which accounts exist or how far off a guess was.
+  const invalid = () => res.status(400).json({ error: 'Invalid or expired reset code.' });
+
+  const user = login
+    ? db.prepare('SELECT * FROM users WHERE lower(username) = ? OR email = ?').get(login, login)
+    : null;
+  const row = user ? db.prepare('SELECT * FROM password_resets WHERE user_id = ?').get(user.id) : null;
+  if (!user || !row) return invalid();
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+    return invalid();
+  }
+  if (row.attempts >= MAX_RESET_ATTEMPTS) {
+    return res.status(429).json({ error: 'Too many attempts. Request a new reset code.' });
+  }
+
+  // The new password's strength is independent of the code, so validate it first:
+  // it gives no oracle about the code and spares the user an attempt on a typo.
+  const pwProblem = passwordProblem(password);
+  if (pwProblem) return res.status(400).json({ error: pwProblem });
+
+  const ok =
+    /^\d{6}$/.test(code) &&
+    crypto.timingSafeEqual(Buffer.from(hashCode(code)), Buffer.from(row.code_hash));
+  if (!ok) {
+    db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE user_id = ?').run(user.id);
+    return invalid();
+  }
+
+  // Success: set the new password and burn the code. Receiving the emailed code
+  // also proves the address is theirs, so treat the email as verified too. Revoke
+  // every existing session — a reset is often a "someone else is in my account"
+  // moment, so log all devices out.
+  const password_hash = bcrypt.hashSync(password, 10);
+  db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(password_hash, user.id);
+  db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  clearLoginFailures(user.id); // a reset also lifts any active login lockout
   res.json({ ok: true });
 });
 
@@ -294,7 +464,7 @@ router.post('/google', loginLimiter, async (req, res) => {
     user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
   }
 
-  const token = sign(user);
+  const token = createSession(user);
   setSessionCookies(res, token);
   res.json({ token, user: publicUser(user) });
 });
