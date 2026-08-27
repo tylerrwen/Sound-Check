@@ -69,14 +69,14 @@ body {
     var(--bg);
   background-attachment: fixed;
   color: var(--text);
-  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Hanken Grotesk', 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-size: 15px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-h1, h2, h3, .brand { font-family: 'Sora', 'Inter', system-ui, sans-serif; letter-spacing: -0.01em; }
+h1, h2, h3, .brand { font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif; letter-spacing: -0.01em; }
 
 a { color: inherit; text-decoration: none; }
 button { font-family: inherit; cursor: pointer; }
@@ -117,13 +117,24 @@ button { font-family: inherit; cursor: pointer; }
   border-bottom: 1px solid var(--line-soft);
 }
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
   font-size: 20px;
   font-weight: 800;
   color: var(--text-strong);
   white-space: nowrap;
-  transition: color 0.18s var(--ease), text-shadow 0.18s var(--ease);
 }
-.brand:hover { color: var(--accent); text-shadow: 0 0 22px rgba(0, 214, 74, 0.5); }
+.brand-word { transition: color 0.18s var(--ease), text-shadow 0.18s var(--ease); }
+.brand:hover .brand-word { color: var(--accent); text-shadow: 0 0 22px rgba(0, 214, 74, 0.5); }
+.brand-mark { flex: 0 0 auto; overflow: visible; }
+.brand-mark .bar { fill: var(--accent); transform-box: fill-box; transform-origin: center; }
+/* The wordmark's level-meter mark comes alive on hover — a literal "sound check". */
+@keyframes eq-bar { 0%, 100% { transform: scaleY(0.45); } 50% { transform: scaleY(1); } }
+.brand:hover .brand-mark .bar { animation: eq-bar 0.9s var(--ease) infinite; }
+.brand:hover .brand-mark .b2 { animation-delay: 0.12s; }
+.brand:hover .brand-mark .b3 { animation-delay: 0.24s; }
+.brand:hover .brand-mark .b4 { animation-delay: 0.36s; }
 .search-form { flex: 1; max-width: 460px; position: relative; }
 
 /* Autocomplete dropdown */
@@ -309,11 +320,10 @@ button { font-family: inherit; cursor: pointer; }
   display: flex; align-items: center; gap: 14px;
   padding: 11px 16px; border-bottom: 1px solid var(--line);
   cursor: pointer;
-  box-shadow: inset 3px 0 0 transparent;
-  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
 .track-row:last-child { border-bottom: none; }
-.track-row:hover { background: var(--bg-elev); box-shadow: inset 3px 0 0 var(--accent); }
+.track-row:hover { background: var(--bg-elev); }
 .track-row:hover .tname { color: var(--accent); }
 .track-row:hover .num { color: var(--text-dim); }
 .track-row .num { width: 22px; color: var(--text-faint); font-size: 13px; text-align: right; }
@@ -359,31 +369,30 @@ button { font-family: inherit; cursor: pointer; }
   box-shadow: var(--shadow);
   overflow: hidden;
 }
-.lh-eyebrow { color: var(--text-dim); font-weight: 700; font-size: 13px; letter-spacing: 2px; margin-bottom: 16px; }
-.lh-title { font-size: clamp(30px, 6vw, 52px); line-height: 1.08; margin: 0 auto 18px; max-width: 720px; }
-.grad {
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
+.lh-title { font-size: clamp(32px, 6.4vw, 56px); line-height: 1.05; letter-spacing: -0.02em; margin: 0 auto 18px; max-width: 720px; }
+.grad { color: var(--accent); }
 .lh-sub { color: var(--text-dim); font-size: 17px; max-width: 620px; margin: 0 auto 30px; line-height: 1.55; }
 .lh-cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
 .lh-note { margin-top: 22px; font-size: 12.5px; }
 
-.feature-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 16px;
+/* An editorial index of what the product does — hairline rules, not a wall of same-size cards. */
+.feature-list {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0 48px;
 }
-.feature-card {
-  background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 22px; transition: transform 0.2s var(--ease), border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+.feature-row {
+  position: relative;
+  padding: 18px 0 18px 20px;
+  border-top: 1px solid var(--line);
 }
-.feature-card:hover { transform: translateY(-4px); border-color: transparent; box-shadow: var(--shadow-glow); }
-.feature-icon {
-  width: 46px; height: 46px; border-radius: 12px; margin-bottom: 14px;
-  display: flex; align-items: center; justify-content: center; font-size: 22px;
-  background: linear-gradient(180deg, var(--bg-elev-2), var(--bg-elev)); border: 1px solid var(--line);
+/* A short accent tick keys each entry to the brand without a card around it. */
+.feature-row::before {
+  content: ''; position: absolute; left: 0; top: 24px;
+  width: 6px; height: 6px; border-radius: 999px; background: var(--accent);
 }
-.feature-t { font-weight: 700; font-size: 16px; color: var(--text-strong); margin-bottom: 6px; }
-.feature-d { color: var(--text-dim); font-size: 13.5px; line-height: 1.55; }
+.feature-t { font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
+  font-weight: 700; font-size: 17px; color: var(--text-strong); margin: 0 0 5px; }
+.feature-d { color: var(--text-dim); font-size: 14px; line-height: 1.55; margin: 0; max-width: 46ch; }
 
 .landing-activity-head { display: flex; align-items: baseline; justify-content: space-between; margin: 34px 0 16px; }
 .landing-activity-head .see-all:hover { color: var(--accent); }
@@ -549,7 +558,8 @@ button { font-family: inherit; cursor: pointer; }
   background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius);
 }
 .notif-row:hover { border-color: var(--accent-2); }
-.notif-row.unread { border-left: 3px solid var(--accent); background: var(--bg-elev-2); }
+.notif-row.unread { border-color: rgba(0, 214, 74, 0.32); background: var(--bg-elev-2); }
+.notif-row.unread .notif-msg { color: var(--text-strong); font-weight: 600; }
 .notif-main { min-width: 0; flex: 1; }
 .notif-msg { font-size: 14px; color: var(--text); }
 .notif-user { color: var(--text-strong); font-weight: 600; }
@@ -624,15 +634,20 @@ button { font-family: inherit; cursor: pointer; }
 .hero-actions { margin-top: 18px; }
 
 .spinner {
-  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  display: flex; flex-direction: column; align-items: center; gap: 16px;
   text-align: center; padding: 72px 20px; color: var(--text-dim); font-size: 14px;
 }
-.spinner::before {
-  content: ''; width: 34px; height: 34px; border-radius: 50%;
-  border: 3px solid var(--bg-elev-2); border-top-color: var(--accent);
-  animation: spin 0.7s linear infinite;
+/* A dancing level meter, not a generic ring — the product's motif at every wait. */
+.eq { display: flex; align-items: flex-end; gap: 4px; height: 32px; }
+.eq span {
+  width: 5px; height: 100%; border-radius: 3px; background: var(--accent);
+  transform-origin: bottom; animation: eq-level 1s var(--ease) infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
+.eq span:nth-child(2) { animation-delay: 0.16s; }
+.eq span:nth-child(3) { animation-delay: 0.32s; }
+.eq span:nth-child(4) { animation-delay: 0.48s; }
+.eq span:nth-child(5) { animation-delay: 0.64s; }
+@keyframes eq-level { 0%, 100% { transform: scaleY(0.28); } 50% { transform: scaleY(1); } }
 
 /* Feed scope tabs: compact + left-aligned, unlike the full-width auth tabs. */
 .feed-tabs { display: inline-flex; margin-bottom: 20px; }
@@ -743,7 +758,7 @@ button { font-family: inherit; cursor: pointer; }
   box-shadow: var(--shadow);
 }
 .take-kicker {
-  font-family: 'Sora', 'Inter', system-ui, sans-serif;
+  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
   font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
   color: var(--accent);
 }
@@ -753,13 +768,13 @@ button { font-family: inherit; cursor: pointer; }
 .take-val { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .take-val .stars { font-size: 20px; }
 .take-num {
-  font-family: 'Sora', 'Inter', system-ui, sans-serif;
+  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
   font-size: 24px; font-weight: 800; color: var(--text-strong);
 }
 .take-empty { font-size: 15px; font-weight: 600; }
 .take-sub { font-size: 12px; margin-top: 3px; }
 .take-vs {
-  font-family: 'Sora', 'Inter', system-ui, sans-serif;
+  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
   font-size: 13px; font-weight: 700; color: var(--text-faint);
   padding: 0 2px 14px; align-self: flex-end;
 }
@@ -815,15 +830,14 @@ button { font-family: inherit; cursor: pointer; }
 .list-item {
   display: flex; align-items: center; gap: 14px;
   padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer;
-  box-shadow: inset 3px 0 0 transparent;
-  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
 .list-item:last-child { border-bottom: none; }
-.list-item:hover { background: var(--bg-elev); box-shadow: inset 3px 0 0 var(--accent); }
+.list-item:hover { background: var(--bg-elev); }
 .list-item:hover .list-item-meta .title { color: var(--accent); }
 .list-rank {
   width: 26px; flex: 0 0 auto; text-align: center;
-  font-family: 'Sora', 'Inter', system-ui, sans-serif; font-weight: 800; font-size: 16px; color: var(--text-faint);
+  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif; font-weight: 800; font-size: 16px; color: var(--text-faint);
 }
 .list-item-cover { width: 46px; height: 46px; border-radius: 8px; object-fit: cover; flex: 0 0 auto; font-size: 18px; }
 .list-item-meta { flex: 1; min-width: 0; }
@@ -845,8 +859,11 @@ button { font-family: inherit; cursor: pointer; }
 
 @media (max-width: 640px) {
   .search-form { max-width: none; }
-  .brand span.full { display: none; }
   .album-head img { width: 160px; height: 160px; }
   .take-cols { gap: 14px; }
   .take-vs { display: none; }
+}
+/* On the tightest screens the mark alone carries the brand, freeing room for search. */
+@media (max-width: 420px) {
+  .brand-word { display: none; }
 }

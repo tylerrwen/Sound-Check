@@ -17,12 +17,20 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" />
+        href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/feed">♫ Sound-Check</a>
+    <a class="brand" href="#/feed" aria-label="Sound-Check home">
+    <svg class="brand-mark" viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false">
+      <rect class="bar b1" x="2"    y="9" width="3.4" height="6"  rx="1.7" />
+      <rect class="bar b2" x="7.3"  y="5" width="3.4" height="14" rx="1.7" />
+      <rect class="bar b3" x="12.6" y="2" width="3.4" height="20" rx="1.7" />
+      <rect class="bar b4" x="17.9" y="7" width="3.4" height="10" rx="1.7" />
+    </svg>
+    <span class="brand-word">Sound-Check</span>
+  </a>
     <form class="search-form" id="search-form" autocomplete="off">
       <input type="search" id="search-input" placeholder="Search an artist…"
              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-suggest" />

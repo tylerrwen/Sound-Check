@@ -156,7 +156,8 @@ function toast(msg) {
 }
 
 function loading() {
-  viewEl.innerHTML = `<div class="spinner">Loading…</div>`;
+  viewEl.innerHTML =
+    `<div class="spinner"><div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>`;
 }
 
 function idFromSource(source_id) {
@@ -684,17 +685,16 @@ async function renderLanding() {
   } catch { /* landing still works without it */ }
 
   const features = [
-    ['🔎', 'Real music catalog', 'Search real artists and dig through their full discography — albums down to individual tracks.'],
-    ['★', 'Rate in half-stars', 'Give anything ½ to 5 stars, write a review, mark favorites, and log the date you listened.'],
-    ['🏆', 'Your Top 5s', 'Rank your five favorite albums and five favorite songs — they headline your profile.'],
-    ['📈', 'Community scores', 'Every album and track gets its own page with an average rating and everyone’s reviews.'],
-    ['👥', 'Follow & react', 'Follow other listeners, like and comment on ratings, and get notified when they react to yours.'],
-    ['🎧', 'A living feed', 'See the latest ratings from the whole community — or just the people you follow.'],
+    ['Real music catalog', 'Search real artists and dig through their full discography — albums down to individual tracks.'],
+    ['Rate in half-stars', 'Give anything ½ to 5 stars, write a review, mark favorites, and log the date you listened.'],
+    ['Your Top 5s', 'Rank your five favorite albums and five favorite songs — they headline your profile.'],
+    ['Community scores', 'Every album and track gets its own page with an average rating and everyone’s reviews.'],
+    ['Follow & react', 'Follow other listeners, like and comment on ratings, and get notified when they react to yours.'],
+    ['A living feed', 'See the latest ratings from the whole community — or just the people you follow.'],
   ];
 
   viewEl.innerHTML = `
     <section class="landing-hero">
-      <div class="lh-eyebrow">♫ SOUND-CHECK</div>
       <h1 class="lh-title">Every album you love,<br><span class="grad">rated and remembered.</span></h1>
       <p class="lh-sub">Your social music diary. Rate albums and songs, write reviews, build your
         top 5s, and follow friends to see what they’re listening to.</p>
@@ -706,14 +706,13 @@ async function renderLanding() {
     </section>
 
     <div class="section-title">Why Sound-Check</div>
-    <div class="feature-grid">
+    <div class="feature-list">
       ${features
         .map(
-          ([icon, title, desc]) => `
-        <div class="feature-card">
-          <div class="feature-icon">${icon}</div>
-          <div class="feature-t">${title}</div>
-          <div class="feature-d">${desc}</div>
+          ([title, desc]) => `
+        <div class="feature-row">
+          <h3 class="feature-t">${title}</h3>
+          <p class="feature-d">${desc}</p>
         </div>`
         )
         .join('')}
