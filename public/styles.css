@@ -51,6 +51,7 @@
   background-attachment: fixed;
 }
 :root[data-theme='light'] .topbar { background: rgba(255, 255, 255, 0.72); }
+:root[data-theme='light'] .bottom-nav { background: rgba(255, 255, 255, 0.92); }
 :root[data-theme='light'] .search-form input { background: #fff; }
 :root[data-theme='light'] .stars { text-shadow: none; }
 :root[data-theme='light'] .nav .btn-primary,
@@ -193,6 +194,14 @@ button { font-family: inherit; cursor: pointer; }
   box-shadow: 0 6px 18px -6px rgba(0, 214, 74, 0.6);
 }
 .nav .btn-primary:hover { background: #1cec5f; color: var(--accent-dark); }
+
+/* On desktop the two nav groups lay out as one flat row; the bottom bar is off. */
+.nav-primary, .nav-secondary { display: contents; }
+.nav-link { display: inline-flex; align-items: center; gap: 7px; }
+.nav-link .nav-ic { display: none; }        /* desktop shows text labels, not leading icons… */
+.nav-notif .nav-ic { display: block; }      /* …except the notifications bell, which is icon-only */
+.nav-notif .nav-label { display: none; }
+.bottom-nav { display: none; }
 
 /* ---------- Layout ---------- */
 .view { max-width: 1120px; margin: 0 auto; padding: 28px 20px 80px; }
@@ -516,6 +525,7 @@ button { font-family: inherit; cursor: pointer; }
   width: 100%; max-width: 460px; background: var(--bg-elev);
   border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
   padding: 24px;
+  max-height: calc(100dvh - 40px); overflow-y: auto;
   animation: modal-in 0.26s var(--ease) both;
 }
 .modal .m-head { display: flex; gap: 16px; margin-bottom: 18px; }
@@ -875,10 +885,54 @@ button { font-family: inherit; cursor: pointer; }
 .addlist-t { font-weight: 600; color: var(--text-strong); }
 
 @media (max-width: 640px) {
-  .search-form { max-width: none; }
-  .album-head img { width: 160px; height: 160px; }
+  /* --- Top bar: brand + utilities on row 1, full-width search on row 2 --- */
+  .topbar { flex-wrap: wrap; gap: 10px 12px; padding: 10px 14px; }
+  .search-form { order: 3; flex-basis: 100%; max-width: none; }
+  .nav { gap: 4px; }
+  .nav-primary { display: none; }          /* destinations move to the bottom bar */
+  .nav-secondary { display: flex; align-items: center; gap: 4px; }
+
+  /* --- Bottom tab bar: the primary destinations on phones --- */
+  .bottom-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    display: flex; justify-content: space-around; align-items: stretch;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    background: rgba(16, 20, 24, 0.94);
+    backdrop-filter: blur(16px) saturate(1.4);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    border-top: 1px solid var(--line-soft);
+  }
+  .bottom-nav .nav-link {
+    flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 6px 2px; min-width: 0; border: 0; background: transparent; border-radius: 10px;
+    color: var(--text-faint); font-size: 10.5px; font-weight: 600; text-align: center;
+  }
+  .bottom-nav .nav-ic, .bottom-nav .nav-label { display: block; }
+  .bottom-nav .nav-notif { position: relative; }
+  .bottom-nav .notif-badge { top: -2px; right: calc(50% - 18px); }
+  .bottom-nav .nav-profile .avatar { width: 21px; height: 21px; font-size: 10px; }
+  .bottom-nav .nav-link.active-tab { color: var(--accent); }
+  .bottom-nav .nav-link.active-tab .avatar { box-shadow: 0 0 0 2px var(--accent); }
+  /* The sign-in tab drops the desktop green pill and reads as a normal accent tab. */
+  .bottom-nav .nav-signin { color: var(--accent); background: transparent; box-shadow: none; }
+
+  /* Keep content and the toast clear of the fixed bottom bar. */
+  .view { padding: 22px 16px 90px; }
+  .toast { bottom: calc(74px + env(safe-area-inset-bottom)); max-width: calc(100vw - 24px); }
+
+  /* --- Tighter hero / detail layouts on small screens --- */
+  .landing-hero { padding: 44px 18px 40px; }
+  .lh-sub { font-size: 15.5px; }
+  .artist-hero { flex-wrap: wrap; padding: 20px; gap: 16px; align-items: flex-start; }
+  .artist-hero img { width: 100px; height: 100px; }
+  .artist-hero h1 { font-size: 25px; }
+  .album-head { gap: 18px; }
+  .album-head img { width: 140px; height: 140px; }
+  .album-head h1 { font-size: 23px; }
   .take-cols { gap: 14px; }
   .take-vs { display: none; }
+  .profile-head { gap: 14px; }
+  .avatar-lg { width: 72px; height: 72px; font-size: 30px; }
 }
 /* On the tightest screens the mark alone carries the brand, freeing room for search. */
 @media (max-width: 420px) {

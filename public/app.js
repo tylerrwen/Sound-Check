@@ -8,6 +8,7 @@ const state = {
 
 const viewEl = document.getElementById('view');
 const navEl = document.getElementById('nav');
+const bottomNavEl = document.getElementById('bottom-nav');
 const modalRoot = document.getElementById('modal-root');
 const toastEl = document.getElementById('toast');
 
@@ -178,6 +179,12 @@ const ICON_SUN =
   `<svg class="nav-ic" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.5v2.2M12 19.3v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.4 19.6l1.6-1.6M18 6l1.6-1.6"/></svg>`;
 const ICON_MOON =
   `<svg class="nav-ic" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.2A7.6 7.6 0 0 1 9.8 4 6.6 6.6 0 1 0 20 14.2Z"/></svg>`;
+const ICON_HOME =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7"/><path d="M5.6 9.5V19a1 1 0 0 0 1 1H10v-4.6h4V20h3.4a1 1 0 0 0 1-1V9.5"/></svg>`;
+const ICON_COMPASS =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="m15.4 8.6-1.7 4.5-4.5 1.7 1.7-4.5z"/></svg>`;
+const ICON_USER =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M5.5 19.4a6.5 6.5 0 0 1 13 0"/></svg>`;
 
 // ---------- Modal accessibility ----------
 // Turn whatever is currently in #modal-root into an accessible dialog: give it
@@ -440,34 +447,57 @@ async function logout() {
 
 const themeBtnHtml = `<button id="theme-toggle" class="nav-icon" type="button" aria-label="Toggle theme"></button>`;
 
-function renderNav() {
+// The primary destinations, as icon+label links. Shared verbatim by the desktop
+// top nav and the mobile bottom tab bar, so the two never drift apart.
+function navLinks() {
   if (state.user) {
-    navEl.innerHTML = `
-      <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
-      <a href="#/discover">Discover</a>
-      <a href="#/feed">Feed</a>
-      <a class="nav-notif" href="#/notifications" title="Notifications" aria-label="Notifications">${ICON_BELL}<span class="notif-badge" hidden>0</span></a>
-      ${themeBtnHtml}
-      <button id="logout-btn">Log out</button>`;
-    document.getElementById('logout-btn').onclick = logout;
-  } else {
-    navEl.innerHTML = `
-      <a href="#/discover">Discover</a>
-      <a href="#/feed/everyone">Feed</a>
-      ${themeBtnHtml}
-      <a class="btn-primary" href="#/login">Sign in</a>`;
+    return `
+      <a class="nav-link" href="#/feed">${ICON_HOME}<span class="nav-label">Feed</span></a>
+      <a class="nav-link" href="#/discover">${ICON_COMPASS}<span class="nav-label">Discover</span></a>
+      <a class="nav-link nav-notif" href="#/notifications" aria-label="Notifications">${ICON_BELL}<span class="nav-label">Alerts</span><span class="notif-badge" hidden>0</span></a>
+      <a class="nav-link nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}<span class="nav-label">Profile</span></a>`;
   }
+  return `
+    <a class="nav-link" href="#/feed/everyone">${ICON_HOME}<span class="nav-label">Feed</span></a>
+    <a class="nav-link" href="#/discover">${ICON_COMPASS}<span class="nav-label">Discover</span></a>
+    <a class="nav-link nav-signin btn-primary" href="#/login">${ICON_USER}<span class="nav-label">Sign in</span></a>`;
+}
+
+function renderNav() {
+  const primary = navLinks();
+  const secondary = state.user
+    ? `${themeBtnHtml}<button id="logout-btn" class="nav-logout">Log out</button>`
+    : themeBtnHtml;
+  // Top bar: primary destinations + utility controls. On phones the primary
+  // group is hidden here and reappears as the bottom bar below.
+  navEl.innerHTML = `<div class="nav-primary">${primary}</div><div class="nav-secondary">${secondary}</div>`;
+  bottomNavEl.innerHTML = primary;
+
+  const logoutBtn = document.getElementById('logout-btn');
+  if (logoutBtn) logoutBtn.onclick = logout;
   const tt = document.getElementById('theme-toggle');
   if (tt) tt.onclick = toggleTheme;
   syncThemeButton();
+  highlightNav();
+}
+
+// Mark the nav link for the current section (drives the bottom-bar active state).
+function highlightNav() {
+  const hash = location.hash || '#/feed';
+  document.querySelectorAll('.nav-link').forEach((a) => {
+    const href = a.getAttribute('href');
+    const on = !!href && (hash === href || hash.startsWith(href + '/'));
+    a.classList.toggle('active-tab', on);
+  });
 }
 
 // Set the nav's unread-notifications badge to a specific count.
 function setNotifBadge(unread) {
-  const badge = document.querySelector('.notif-badge');
-  if (!badge) return;
-  badge.textContent = unread > 99 ? '99+' : String(unread);
-  badge.hidden = !unread;
+  // Update both the top-bar and bottom-bar bells.
+  document.querySelectorAll('.notif-badge').forEach((badge) => {
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.hidden = !unread;
+  });
 }
 
 // Refresh the unread-notifications badge from the server.
@@ -2363,6 +2393,7 @@ function wireCards() {
 async function route() {
   const hash = location.hash || '#/feed';
   const [, path, arg, sub] = hash.split('/');
+  highlightNav();
   try {
     if (path === 'feed' || !path) return renderFeed(arg);
     if (path === 'search') return renderSearch(decodeURIComponent(arg || ''));
