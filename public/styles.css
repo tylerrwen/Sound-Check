@@ -185,7 +185,8 @@ button { font-family: inherit; cursor: pointer; }
   transition: color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .nav a:hover, .nav button:hover { color: var(--text-strong); background: var(--bg-elev); }
-.nav .nav-icon { font-size: 15px; line-height: 1; padding: 8px 11px; }
+.nav .nav-icon { display: inline-flex; align-items: center; justify-content: center; padding: 7px 11px; }
+.nav-ic { display: block; }
 .nav .btn-primary {
   background: var(--accent);
   color: var(--accent-dark);
@@ -405,17 +406,22 @@ button { font-family: inherit; cursor: pointer; }
 .cta-band h2 { margin: 0 0 8px; font-size: 26px; }
 .cta-band p { color: var(--text-dim); margin: 0 0 22px; }
 
-/* ---------- Stat pills ---------- */
-.stats { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 4px; }
-.stat {
-  background: linear-gradient(180deg, var(--bg-elev), var(--bg-elev-2));
-  border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 12px 18px; min-width: 92px;
-  transition: border-color 0.18s var(--ease), transform 0.18s var(--ease);
+/* ---------- Profile stat line ---------- */
+/* An inline metric strip, not a wall of hero-number pills: the count leads, the
+   label trails, hairline dividers separate them. */
+.stat-line {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 6px 20px; margin: 10px 0 6px;
+  font-size: 13.5px; color: var(--text-faint);
 }
-.stat:hover { border-color: var(--accent-2); transform: translateY(-2px); }
-.stat .n { font-size: 25px; font-weight: 800; color: var(--text-strong); }
-.stat .l { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-faint); }
+.stat-line .stat { display: inline-flex; align-items: baseline; gap: 6px; padding-right: 20px;
+  border-right: 1px solid var(--line); }
+.stat-line .stat:last-child { border-right: 0; padding-right: 0; }
+.stat-line .stat b {
+  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
+  font-size: 17px; font-weight: 700; color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
 
 /* ---------- Auth / forms ---------- */
 .auth-wrap { max-width: 380px; margin: 40px auto; }
@@ -517,7 +523,9 @@ button { font-family: inherit; cursor: pointer; }
 .modal .m-head h3 { margin: 0 0 4px; font-size: 18px; }
 .modal .m-head .by { color: var(--text-dim); font-size: 13px; }
 
-.starpick { display: flex; gap: 4px; font-size: 34px; color: var(--text-faint); user-select: none; }
+.starpick { display: inline-flex; gap: 4px; font-size: 34px; color: var(--text-faint);
+  user-select: none; width: max-content; border-radius: 8px; outline: none; }
+.starpick:focus-visible { outline: 2px solid var(--star); outline-offset: 6px; }
 .starpick span { cursor: pointer; line-height: 1; transition: transform 0.1s var(--ease), color 0.1s var(--ease); }
 .starpick span:hover { transform: scale(1.18); }
 .starpick span.on { color: var(--star); text-shadow: 0 0 14px rgba(255, 208, 86, 0.5); }
@@ -544,7 +552,7 @@ button { font-family: inherit; cursor: pointer; }
 .badge-user { display: inline-flex; align-items: center; gap: 5px; }
 
 /* ---------- Notifications ---------- */
-.nav-notif { position: relative; font-size: 16px; }
+.nav-notif { position: relative; display: inline-flex; align-items: center; }
 .notif-badge {
   position: absolute; top: -4px; right: -6px; min-width: 16px; height: 16px;
   padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--accent-dark);
@@ -616,11 +624,20 @@ button { font-family: inherit; cursor: pointer; }
 /* ---------- Toast ---------- */
 .toast {
   position: fixed; bottom: 26px; left: 50%;
+  display: flex; align-items: center; gap: 16px;
   background: var(--bg-elev-2); color: var(--text-strong); padding: 12px 22px;
   border-radius: 11px; border: 1px solid var(--line); box-shadow: var(--shadow-lg);
   z-index: 200; font-size: 14px; font-weight: 500;
   animation: toast-in 0.3s var(--ease) both;
 }
+.toast-action {
+  flex: 0 0 auto; padding: 5px 12px; border: 0; border-radius: 8px;
+  background: var(--accent); color: var(--accent-dark);
+  font: inherit; font-weight: 700; cursor: pointer;
+  transition: filter 0.15s var(--ease);
+}
+.toast-action:hover { filter: brightness(1.08); }
+.toast-action:focus-visible { outline: 2px solid var(--text-strong); outline-offset: 2px; }
 @keyframes toast-in {
   from { opacity: 0; transform: translate(-50%, 16px); }
   to { opacity: 1; transform: translate(-50%, 0); }

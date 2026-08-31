@@ -1,5 +1,7 @@
 # ♫ Sound-Check
 
+[![CI](https://github.com/tylerrwen/Sound-Check/actions/workflows/ci.yml/badge.svg)](https://github.com/tylerrwen/Sound-Check/actions/workflows/ci.yml)
+
 A **social music diary** — search real artists, browse their albums and tracks, then
 rate (½–5 stars), review, favorite, and log what you've been listening to. Every rating
 shows up on your profile and in a shared activity feed.
@@ -227,8 +229,11 @@ $ npm run security-demo
   ALL CONTROLS VERIFIED ✓
 ```
 
-The same controls, plus server-side ownership checks, are covered by the
-automated suite in [`test/api.test.js`](test/api.test.js) (`npm test`).
+The same controls are also pinned by the automated suite (`npm test`, run on
+every push by [CI](.github/workflows/ci.yml)): the hardening headers, the
+`'unsafe-inline'`-free CSP, CSRF enforcement, and the non-enumerating login error
+are asserted in [`test/security.test.js`](test/security.test.js), and server-side
+ownership checks in [`test/api.test.js`](test/api.test.js).
 
 ## Notes
 

@@ -21,7 +21,7 @@ function syncThemeButton() {
   const btn = document.getElementById('theme-toggle');
   if (!btn) return;
   const dark = currentTheme() === 'dark';
-  btn.textContent = dark ? '☀' : '☾';
+  btn.innerHTML = dark ? ICON_SUN : ICON_MOON;
   const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
   btn.title = label;
   btn.setAttribute('aria-label', label);
@@ -155,6 +155,82 @@ function toast(msg) {
   toast._t = setTimeout(() => (toastEl.hidden = true), 2200);
 }
 
+// A toast with an inline action button (used to offer "Undo" after a delete).
+// The action stays available for a few seconds, then the toast fades on its own.
+function toastAction(msg, actionLabel, onAction) {
+  clearTimeout(toast._t);
+  toastEl.innerHTML =
+    `<span class="toast-msg"></span><button type="button" class="toast-action"></button>`;
+  toastEl.querySelector('.toast-msg').textContent = msg;
+  const btn = toastEl.querySelector('.toast-action');
+  btn.textContent = actionLabel;
+  toastEl.hidden = false;
+  const dismiss = () => { toastEl.hidden = true; toastEl.textContent = ''; };
+  btn.onclick = () => { clearTimeout(toast._t); dismiss(); onAction(); };
+  toast._t = setTimeout(dismiss, 6000);
+}
+
+// ---------- Icons ----------
+// Drawn, single-stroke SVGs (no emoji) so the chrome carries one visual language.
+const ICON_BELL =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.5 1.8 5.7 2 6H4c.2-.3 2-1.5 2-6"/><path d="M10.2 20a2 2 0 0 0 3.6 0"/></svg>`;
+const ICON_SUN =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.5v2.2M12 19.3v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.4 19.6l1.6-1.6M18 6l1.6-1.6"/></svg>`;
+const ICON_MOON =
+  `<svg class="nav-ic" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.2A7.6 7.6 0 0 1 9.8 4 6.6 6.6 0 1 0 20 14.2Z"/></svg>`;
+
+// ---------- Modal accessibility ----------
+// Turn whatever is currently in #modal-root into an accessible dialog: give it
+// dialog semantics and a label, trap Tab focus inside it, close it on Escape or a
+// backdrop click, and return focus to the element that opened it. `teardown` does
+// the actual DOM removal; call the returned close() instead of tearing down directly.
+function wireModal(teardown, label) {
+  // If a previous modal was replaced without closing, drop its key listener first.
+  if (modalRoot._onKey) document.removeEventListener('keydown', modalRoot._onKey, true);
+  const opener = document.activeElement;
+  modalRoot.setAttribute('role', 'dialog');
+  modalRoot.setAttribute('aria-modal', 'true');
+  const heading = modalRoot.querySelector('h1, h2, h3');
+  modalRoot.setAttribute('aria-label', label || (heading ? heading.textContent.trim() : 'Dialog'));
+
+  // Live query — modals that re-render their own body still trap correctly.
+  const focusable = () =>
+    [...modalRoot.querySelectorAll(
+      'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'
+    )].filter((el) => el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = focusable();
+    if (!f.length) return;
+    const first = f[0];
+    const last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+
+  function close() {
+    document.removeEventListener('keydown', onKey, true);
+    modalRoot._onKey = null;
+    modalRoot.onclick = null;
+    modalRoot.removeAttribute('role');
+    modalRoot.removeAttribute('aria-modal');
+    modalRoot.removeAttribute('aria-label');
+    teardown();
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') opener.focus();
+  }
+
+  modalRoot._onKey = onKey;
+  document.addEventListener('keydown', onKey, true);
+  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+
+  // Move focus into the dialog; a modal may refine this to a specific field after.
+  const f = focusable();
+  if (f.length) f[0].focus();
+  return close;
+}
+
 function loading() {
   viewEl.innerHTML =
     `<div class="spinner"><div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>`;
@@ -207,8 +283,7 @@ function ensureVerifiedToPost() {
 
 function openVerifyModal() {
   modalRoot.hidden = false;
-  const close = () => { modalRoot.hidden = true; modalRoot.innerHTML = ''; };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  const close = wireModal(() => { modalRoot.hidden = true; modalRoot.innerHTML = ''; }, 'Verify your email');
 
   modalRoot.innerHTML = `
     <div class="modal">
@@ -260,8 +335,7 @@ function openVerifyModal() {
 // Password reset — a two-step modal: request a code, then set a new password.
 function openForgotModal(prefill = '') {
   modalRoot.hidden = false;
-  const close = () => { modalRoot.hidden = true; modalRoot.innerHTML = ''; };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  const close = wireModal(() => { modalRoot.hidden = true; modalRoot.innerHTML = ''; }, 'Reset your password');
 
   // Step 1 — ask who they are and email a reset code.
   const requestView = () => {
@@ -364,7 +438,7 @@ async function logout() {
   location.hash = '#/feed';
 }
 
-const themeBtnHtml = `<button id="theme-toggle" class="nav-icon" type="button">☀</button>`;
+const themeBtnHtml = `<button id="theme-toggle" class="nav-icon" type="button" aria-label="Toggle theme"></button>`;
 
 function renderNav() {
   if (state.user) {
@@ -372,7 +446,7 @@ function renderNav() {
       <a class="nav-profile" href="#/me">${avatarImg(state.user.avatar_url, state.user.username, 'avatar-sm')}Profile</a>
       <a href="#/discover">Discover</a>
       <a href="#/feed">Feed</a>
-      <a class="nav-notif" href="#/notifications" title="Notifications">🔔<span class="notif-badge" hidden>0</span></a>
+      <a class="nav-notif" href="#/notifications" title="Notifications" aria-label="Notifications">${ICON_BELL}<span class="notif-badge" hidden>0</span></a>
       ${themeBtnHtml}
       <button id="logout-btn">Log out</button>`;
     document.getElementById('logout-btn').onclick = logout;
@@ -545,8 +619,10 @@ async function openRateModal(item) {
         </div>
       </div>
 
-      <div class="starpick" id="starpick">
-        ${[1, 2, 3, 4, 5].map((i) => `<span data-v="${i}">★</span>`).join('')}
+      <div class="starpick" id="starpick" role="slider" tabindex="0" aria-label="Your rating"
+           aria-valuemin="0" aria-valuemax="5" aria-valuenow="${rating}"
+           aria-valuetext="${rating ? rating + ' of 5 stars' : 'not rated'}">
+        ${[1, 2, 3, 4, 5].map((i) => `<span data-v="${i}" aria-hidden="true">★</span>`).join('')}
       </div>
       <div class="rate-label" id="rate-label"></div>
 
@@ -588,9 +664,24 @@ async function openRateModal(item) {
       sp.classList.toggle('on', val >= v - 0.25);
       sp.textContent = val >= v ? '★' : val >= v - 0.5 ? '⯨' : '★';
     });
-    label.textContent = val ? `${val} / 5` : 'Click to rate (click left half for ½)';
+    label.textContent = val ? `${val} / 5` : 'Click or use ← → to rate (½ steps)';
+    starpick.setAttribute('aria-valuenow', val);
+    starpick.setAttribute('aria-valuetext', val ? `${val} of 5 stars` : 'not rated');
   }
   paint(rating);
+
+  // Keyboard: arrows adjust in half-star steps, Home/End jump to the ends.
+  starpick.addEventListener('keydown', (e) => {
+    let v = rating || 0;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') v = Math.min(5, v + 0.5);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') v = Math.max(0, v - 0.5);
+    else if (e.key === 'Home') v = 0;
+    else if (e.key === 'End') v = 5;
+    else return;
+    e.preventDefault();
+    rating = v;
+    paint(rating);
+  });
 
   starpick.addEventListener('mousemove', (e) => {
     const sp = e.target.closest('span');
@@ -609,11 +700,10 @@ async function openRateModal(item) {
     paint(rating);
   });
 
-  const close = () => {
+  const close = wireModal(() => {
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
-  };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  }, item.title);
   document.getElementById('rv-cancel').onclick = close;
 
   document.getElementById('rv-save').onclick = async () => {
@@ -644,11 +734,32 @@ async function openRateModal(item) {
 
   if (existing) {
     document.getElementById('rv-delete').onclick = async () => {
+      // Snapshot the entry so "Undo" can re-create it exactly.
+      const restore = {
+        source_id: item.source_id,
+        item_type: item.item_type,
+        title: item.title,
+        artist: item.artist,
+        image_url: item.image_url,
+        release_date: item.release_date,
+        rating: existing.rating,
+        review: existing.review || '',
+        is_favorite: !!existing.is_favorite,
+        listened_on: existing.listened_on || null,
+      };
       try {
         await api(`/entries/${existing.id}`, { method: 'DELETE' });
         close();
-        toast('Removed');
         route();
+        toastAction('Rating removed', 'Undo', async () => {
+          try {
+            await api('/entries', { method: 'POST', body: restore });
+            toast('Rating restored ✓');
+            route();
+          } catch (err) {
+            toast(err.message);
+          }
+        });
       } catch (err) {
         toast(err.message);
       }
@@ -906,15 +1017,14 @@ async function openCommentsModal(meta, btnEl) {
   modalRoot.hidden = false;
   let currentCount = null;
 
-  const close = () => {
+  const close = wireModal(() => {
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
     if (btnEl && currentCount != null) {
       const n = btnEl.querySelector('.cmt-n');
       if (n) n.textContent = currentCount;
     }
-  };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  }, 'Comments');
 
   async function load() {
     let comments = [];
@@ -952,9 +1062,20 @@ async function openCommentsModal(meta, btnEl) {
 
     modalRoot.querySelectorAll('[data-del-cmt]').forEach((d) => {
       d.onclick = async () => {
+        const removed = comments.find((c) => String(c.id) === String(d.dataset.delCmt));
         try {
           await api(`/comments/${d.dataset.delCmt}`, { method: 'DELETE' });
           load();
+          if (removed) {
+            toastAction('Comment deleted', 'Undo', async () => {
+              try {
+                await api(`/entries/${meta.id}/comments`, { method: 'POST', body: { body: removed.body } });
+                load();
+              } catch (err) {
+                toast(err.message);
+              }
+            });
+          }
         } catch (err) {
           toast(err.message);
         }
@@ -982,7 +1103,8 @@ async function openCommentsModal(meta, btnEl) {
     }
   }
 
-  load();
+  // Land focus inside the dialog once the first render resolves.
+  load().then(() => (document.getElementById('cmt-body') || document.getElementById('cmt-close'))?.focus());
 }
 
 async function renderSearch(q) {
@@ -1345,12 +1467,12 @@ async function renderProfile(username) {
         }
       </div>
     </div>
-    <div class="stats">
-      <div class="stat"><div class="n">${stats.count}</div><div class="l">Ratings</div></div>
-      <div class="stat"><div class="n">${stats.average ?? '—'}</div><div class="l">Avg score</div></div>
-      <div class="stat"><div class="n">${stats.albums}</div><div class="l">Albums</div></div>
-      <div class="stat"><div class="n">${stats.tracks}</div><div class="l">Tracks</div></div>
-      <div class="stat"><div class="n">${stats.favorites}</div><div class="l">❤ Favorites</div></div>
+    <div class="stat-line">
+      <span class="stat"><b>${stats.count}</b> ratings</span>
+      <span class="stat"><b>${stats.average ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${stats.albums}</b> albums</span>
+      <span class="stat"><b>${stats.tracks}</b> tracks</span>
+      <span class="stat"><b>${stats.favorites}</b> favorites</span>
     </div>
 
     ${favSection('★ Top 5 albums', 'album', favs.albums, isMe)}
@@ -1521,11 +1643,10 @@ function openFavoritesEditor(item_type, current, candidates) {
   }));
 
   modalRoot.hidden = false;
-  const close = () => {
+  const close = wireModal(() => {
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
-  };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  }, `Top 5 ${noun}`);
 
   const move = (i, dir) => {
     const j = i + dir;
@@ -1627,6 +1748,7 @@ function openFavoritesEditor(item_type, current, candidates) {
   }
 
   draw();
+  document.getElementById('fav-cancel')?.focus(); // land focus inside the dialog
 }
 
 // ---------- Discover ----------
@@ -1848,10 +1970,23 @@ function renderListView(list) {
   viewEl.querySelectorAll('[data-rm]').forEach((b) => {
     b.onclick = async (e) => {
       e.stopPropagation();
+      // Snapshot the current order so "Undo" can restore it exactly.
+      const before = items.map(listItemBody);
       try {
         const { list: updated } = await api(`/lists/${list.id}/items/${b.dataset.rm}`, { method: 'DELETE' });
-        toast('Removed from list');
         renderListView(updated);
+        toastAction('Removed from list', 'Undo', async () => {
+          try {
+            const { list: restored } = await api(`/lists/${list.id}`, {
+              method: 'PUT',
+              body: { title: list.title, description: list.description, ranked: list.ranked, items: before },
+            });
+            toast('Restored ✓');
+            renderListView(restored);
+          } catch (err) {
+            toast(err.message);
+          }
+        });
       } catch (err) {
         toast(err.message);
       }
@@ -1886,11 +2021,25 @@ function renderListView(list) {
   const delBtn = document.getElementById('list-delete');
   if (delBtn)
     delBtn.onclick = async () => {
-      if (!confirm(`Delete “${list.title}”? This can't be undone.`)) return;
+      // Snapshot the whole list so "Undo" can re-create it (title, meta, items).
+      const restore = {
+        title: list.title,
+        description: list.description,
+        ranked: list.ranked,
+        items: (list.items || []).map(listItemBody),
+      };
       try {
         await api(`/lists/${list.id}`, { method: 'DELETE' });
-        toast('List deleted');
         location.hash = `#/u/${list.username}/lists`;
+        toastAction('List deleted', 'Undo', async () => {
+          try {
+            const { list: recreated } = await api('/lists', { method: 'POST', body: restore });
+            toast('List restored ✓');
+            location.hash = `#/list/${recreated.id}`;
+          } catch (err) {
+            toast(err.message);
+          }
+        });
       } catch (err) {
         toast(err.message);
       }
@@ -1902,11 +2051,10 @@ function openListEditor(list) {
   if (!ensureVerifiedToPost()) return;
   const editing = !!list;
   modalRoot.hidden = false;
-  const close = () => {
+  const close = wireModal(() => {
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
-  };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  }, editing ? 'Edit list' : 'New list');
 
   modalRoot.innerHTML = `
     <div class="modal">
@@ -1968,11 +2116,10 @@ async function openAddToListModal(item) {
   }
   if (!ensureVerifiedToPost()) return;
   modalRoot.hidden = false;
-  const close = () => {
+  const close = wireModal(() => {
     modalRoot.hidden = true;
     modalRoot.innerHTML = '';
-  };
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  }, 'Add to list');
 
   let lists = [];
   try {
