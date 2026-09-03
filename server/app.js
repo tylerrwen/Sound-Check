@@ -9,6 +9,7 @@ import entriesRouter from './entries.js';
 import socialRouter from './social.js';
 import listsRouter from './lists.js';
 import discoverRouter from './discover.js';
+import recommendRouter from './recommend.js';
 import { cookieParser, ensureCsrfCookie, csrfProtection, securityHeaders } from './security.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ app.use('/api', entriesRouter);
 app.use('/api', socialRouter);
 app.use('/api', listsRouter);
 app.use('/api', discoverRouter);
+app.use('/api', recommendRouter);
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 

@@ -913,13 +913,95 @@ async function renderFeed(scope) {
     body = `<div class="grid">${entries.map(entryCard).join('')}</div>`;
   }
 
-  viewEl.innerHTML = tabs + body;
+  // Personalized catalog shelves ride above the activity feed. They're filled in
+  // asynchronously (they hit the Deezer API) so a slow catalog never delays the feed.
+  const shelves = `<div id="home-shelves"></div>`;
+
+  viewEl.innerHTML = shelves + tabs + body;
   viewEl.querySelectorAll('.feed-tabs button[data-scope]').forEach((b) => {
     b.onclick = () => { if (!b.disabled) location.hash = `#/feed/${b.dataset.scope}`; };
   });
   wireCards();
   wireLikes();
   wireComments();
+  hydrateHomeShelves();
+}
+
+// A catalog card (album/track from Deezer) with an optional "because …" tag.
+// Unlike entryCard it carries no social stats — these are discovery, not activity.
+function catalogCard(e, tag) {
+  const icon = e.item_type === 'track' ? '♪' : '♫';
+  const year = e.release_date ? String(e.release_date).slice(0, 4) : '';
+  const sub = [esc(e.artist), year].filter(Boolean).join(' · ');
+  return `
+    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
+      ${cover(e.image_url, '', icon)}
+      <div class="meta">
+        <div class="title">${esc(e.title)}</div>
+        ${sub ? `<div class="sub">${sub}</div>` : ''}
+        ${tag ? `<div class="card-tag">${esc(tag)}</div>` : ''}
+      </div>
+    </div>`;
+}
+
+// Build one shelf (heading + subtitle + card grid) from catalog items.
+function shelfHtml(title, sub, items, tagFor) {
+  return `
+    <div class="disc-head">
+      <div class="section-title" style="margin:0;border:0;padding:0">${esc(title)}</div>
+      <div class="muted disc-sub">${esc(sub)}</div>
+    </div>
+    <div class="grid">${items.map((e) => catalogCard(e, tagFor ? tagFor(e) : '')).join('')}</div>`;
+}
+
+// Fetch and render the "New music" and "Recommended from your reviews" shelves
+// into #home-shelves. Each is independent: a failure or empty result just omits
+// that shelf, never the feed.
+async function hydrateHomeShelves() {
+  const host = document.getElementById('home-shelves');
+  if (!host) return;
+
+  const jobs = [
+    api('/new-releases')
+      .then(({ items }) =>
+        items && items.length
+          ? shelfHtml('New music', 'Albums released over the last few months', items.slice(0, 12))
+          : ''
+      )
+      .catch(() => ''),
+  ];
+
+  // Recommendations need a signed-in user with ratings to learn from.
+  if (state.user) {
+    jobs.push(
+      api('/recommendations')
+        .then(({ items }) =>
+          items && items.length
+            ? shelfHtml(
+                'Recommended from your reviews',
+                'Artists like the ones you rated highly',
+                items.slice(0, 12),
+                (e) => (e.because ? `Because you rated ${e.because}` : '')
+              )
+            : ''
+        )
+        .catch(() => '')
+    );
+  }
+
+  const [newMusic, recs = ''] = await Promise.all(jobs);
+  const html = [newMusic, recs].filter(Boolean).join('');
+  if (!html) { host.remove(); return; } // nothing to show — reclaim the space
+  host.innerHTML = html;
+  // Wire the freshly-inserted catalog cards to open their album/track pages.
+  host.querySelectorAll('[data-open]').forEach((el) => {
+    el.onclick = (ev) => {
+      if (ev.target.closest('a')) return;
+      const [type, id] = el.dataset.open.split(':');
+      if (type === 'album') location.hash = `#/album/${id}`;
+      else if (type === 'track') location.hash = `#/track/${id}`;
+    };
+  });
 }
 
 function entryCard(e) {

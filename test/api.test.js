@@ -910,3 +910,19 @@ test('avatar upload, serving, validation, and removal', async () => {
   const removed = await req('DELETE', '/api/auth/avatar', { token: u.token });
   assert.equal(removed.body.user.avatar_url, null);
 });
+
+// ---------- home shelves: recommendations ----------
+// These stay hermetic (no live Deezer call): the auth gate rejects before any
+// fetch, and a user with no highly-rated artists returns empty before seeding.
+test('recommendations require authentication', async () => {
+  const res = await req('GET', '/api/recommendations');
+  assert.equal(res.status, 401);
+});
+
+test('recommendations are empty (no catalog call) until the user rates something highly', async () => {
+  const u = await makeUser();
+  const res = await req('GET', '/api/recommendations', { token: u.token });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.seeds, []);
+  assert.deepEqual(res.body.items, []);
+});
