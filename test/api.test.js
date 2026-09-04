@@ -559,6 +559,50 @@ test('by-source lookup and delete ownership', async () => {
   assert.equal(removed.status, 200);
 });
 
+// ---------- stats ----------
+test('stats summarize the user’s own log', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: albumBody('album:200', { artist: 'Radiohead', rating: 5 }),
+  });
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: albumBody('album:201', { artist: 'Radiohead', rating: 4 }),
+  });
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: { ...albumBody('track:300', { artist: 'Aphex Twin', rating: 3 }), item_type: 'track' },
+  });
+
+  const res = await req('GET', '/api/stats', { token: u.token });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.stats.count, 3);
+  assert.equal(res.body.stats.albums, 2);
+  assert.equal(res.body.stats.tracks, 1);
+
+  // Full half-star scale is always present (5.0 → 0.5 = 10 buckets), zero-filled.
+  assert.equal(res.body.distribution.length, 10);
+  const bucket = (r) => res.body.distribution.find((d) => d.rating === r).count;
+  assert.equal(bucket(5), 1);
+  assert.equal(bucket(4), 1);
+  assert.equal(bucket(3), 1);
+  assert.equal(bucket(4.5), 0);
+
+  // Radiohead (2 ratings) outranks Aphex Twin (1) in the most-rated list.
+  assert.equal(res.body.topArtists[0].artist, 'Radiohead');
+  assert.equal(res.body.topArtists[0].count, 2);
+
+  // Trailing 12 months, and this month reflects the three fresh ratings.
+  assert.equal(res.body.byMonth.length, 12);
+  assert.equal(res.body.byMonth[11].count, 3);
+});
+
+test('stats require authentication', async () => {
+  const res = await req('GET', '/api/stats', {});
+  assert.equal(res.status, 401);
+});
+
 // ---------- favorites ----------
 test('favorites replace, cap at 5, and de-duplicate', async () => {
   const u = await makeUser();

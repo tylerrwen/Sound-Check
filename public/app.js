@@ -1585,6 +1585,7 @@ async function renderProfile(username) {
       <span class="stat"><b>${stats.albums}</b> albums</span>
       <span class="stat"><b>${stats.tracks}</b> tracks</span>
       <span class="stat"><b>${stats.favorites}</b> favorites</span>
+      ${isMe && stats.count ? '<a class="stat-more" href="#/stats">View full stats →</a>' : ''}
     </div>
 
     ${favSection('★ Top 5 albums', 'album', favs.albums, isMe)}
@@ -1663,6 +1664,97 @@ async function renderProfile(username) {
       location.hash = `#/${kind}/${idFromSource(f.source_id)}`;
     };
   });
+}
+
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// A deeper analytics view of your own log: rating distribution, most-rated
+// artists, and monthly activity. All numbers come from /api/stats (own data).
+async function renderStats() {
+  if (!state.user) return (location.hash = '#/login');
+  loading();
+  const { stats, distribution, topArtists, byMonth, since } = await api('/stats');
+
+  if (!stats.count) {
+    viewEl.innerHTML = `
+      <div class="section-title">Your stats</div>
+      <div class="center-note">No ratings yet — rate some music and your stats will show up here.</div>`;
+    return;
+  }
+
+  // Rating histogram (5.0 → 0.5, full scale even where a bucket is empty).
+  const maxDist = Math.max(1, ...distribution.map((d) => d.count));
+  const histHtml = distribution
+    .map(
+      (d) => `
+      <div class="hist-row">
+        <span class="hist-label">${d.rating.toFixed(1)}<span class="hist-star">★</span></span>
+        <span class="hist-track"><span class="hist-bar" style="width:${(d.count / maxDist) * 100}%"></span></span>
+        <span class="hist-count">${d.count}</span>
+      </div>`
+    )
+    .join('');
+
+  // Most-rated artists, as a ranked bar list.
+  const maxArtist = Math.max(1, ...topArtists.map((a) => a.count));
+  const artistHtml = topArtists
+    .map(
+      (a, i) => `
+      <li class="toprow">
+        <span class="toprank">${i + 1}</span>
+        <span class="topname">${esc(a.artist)}</span>
+        <span class="topmeter"><span class="topmeter-fill" style="width:${(a.count / maxArtist) * 100}%"></span></span>
+        <span class="topmeta">${a.count}× · ★${a.average}</span>
+      </li>`
+    )
+    .join('');
+
+  // Trailing 12-month activity as a small column chart.
+  const maxMonth = Math.max(1, ...byMonth.map((m) => m.count));
+  const monthHtml = byMonth
+    .map((m) => {
+      const [y, mo] = m.month.split('-');
+      const label = MONTH_ABBR[Number(mo) - 1];
+      const pct = m.count ? Math.max(6, Math.round((m.count / maxMonth) * 100)) : 0;
+      return `
+      <div class="month-col" title="${label} ${y}: ${m.count} rating${m.count === 1 ? '' : 's'}">
+        <span class="month-count">${m.count || ''}</span>
+        <span class="month-bar-wrap"><span class="month-bar" style="height:${pct}%"></span></span>
+        <span class="month-label">${label[0]}</span>
+      </div>`;
+    })
+    .join('');
+
+  const sinceText = since
+    ? new Date(since).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })
+    : null;
+
+  viewEl.innerHTML = `
+    <div class="section-title">Your stats</div>
+    <div class="stat-line">
+      <span class="stat"><b>${stats.count}</b> ratings</span>
+      <span class="stat"><b>${stats.average ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${stats.albums}</b> albums</span>
+      <span class="stat"><b>${stats.tracks}</b> tracks</span>
+      <span class="stat"><b>${stats.favorites}</b> favorites</span>
+    </div>
+    ${sinceText ? `<p class="muted stats-since">Logging music since ${sinceText}.</p>` : ''}
+
+    <div class="stats-grid">
+      <section class="stats-panel">
+        <h2 class="disc-head">Rating distribution</h2>
+        <div class="hist">${histHtml}</div>
+      </section>
+      <section class="stats-panel">
+        <h2 class="disc-head">Most-rated artists</h2>
+        <ol class="toplist">${artistHtml}</ol>
+      </section>
+    </div>
+
+    <section class="stats-panel">
+      <h2 class="disc-head">Activity · last 12 months</h2>
+      <div class="months">${monthHtml}</div>
+    </section>`;
 }
 
 // A list of users (followers or following) with an inline follow toggle.
@@ -2489,6 +2581,7 @@ async function route() {
       return renderUserLists(state.user.username);
     }
     if (path === 'me') return renderProfile(null);
+    if (path === 'stats') return renderStats();
     if (path === 'notifications') return renderNotifications();
     if (path === 'u') {
       const uname = decodeURIComponent(arg || '');

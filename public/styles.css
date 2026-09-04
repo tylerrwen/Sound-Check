@@ -110,8 +110,9 @@ button { font-family: inherit; cursor: pointer; }
   z-index: 50;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 11px 20px;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 12px 24px;
   background: rgba(16, 20, 24, 0.72);
   backdrop-filter: blur(14px) saturate(1.4);
   -webkit-backdrop-filter: blur(14px) saturate(1.4);
@@ -136,7 +137,15 @@ button { font-family: inherit; cursor: pointer; }
 .brand:hover .brand-mark .b2 { animation-delay: 0.12s; }
 .brand:hover .brand-mark .b3 { animation-delay: 0.24s; }
 .brand:hover .brand-mark .b4 { animation-delay: 0.36s; }
-.search-form { flex: 1; max-width: 460px; position: relative; }
+/* The search grabs the middle of the bar; on wide screens it caps out and the
+   space-between topbar leaves it neatly centered between the brand and the nav. */
+.search-form { flex: 1 1 auto; max-width: 560px; position: relative; display: flex; align-items: center; }
+.search-ic {
+  position: absolute; left: 15px; top: 50%; transform: translateY(-50%);
+  color: var(--text-faint); pointer-events: none;
+  transition: color 0.18s var(--ease);
+}
+.search-form:focus-within .search-ic { color: var(--accent-2); }
 
 /* Autocomplete dropdown */
 .search-suggest {
@@ -161,10 +170,10 @@ button { font-family: inherit; cursor: pointer; }
 .suggest-sub { font-size: 12px; color: var(--text-dim); }
 .search-form input {
   width: 100%;
-  padding: 10px 16px;
+  padding: 10px 16px 10px 42px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-elev);
   color: var(--text);
   font-size: 14px;
   transition: border-color 0.18s var(--ease), background 0.18s var(--ease), box-shadow 0.18s var(--ease);
@@ -174,7 +183,7 @@ button { font-family: inherit; cursor: pointer; }
   outline: none; border-color: var(--accent-2);
   background: var(--bg-elev); box-shadow: var(--ring);
 }
-.nav { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.nav { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .nav a, .nav button {
   padding: 7px 14px;
   border-radius: 9px;
@@ -198,6 +207,8 @@ button { font-family: inherit; cursor: pointer; }
 /* On desktop the two nav groups lay out as one flat row; the bottom bar is off. */
 .nav-primary, .nav-secondary { display: contents; }
 .nav-link { display: inline-flex; align-items: center; gap: 7px; }
+/* Highlight the current section in the desktop nav. */
+.nav-link.active-tab { color: var(--text-strong); background: var(--bg-elev); }
 .nav-link .nav-ic { display: none; }        /* desktop shows text labels, not leading icons… */
 .nav-notif .nav-ic { display: block; }      /* …except the notifications bell, which is icon-only */
 .nav-notif .nav-label { display: none; }
@@ -432,6 +443,97 @@ button { font-family: inherit; cursor: pointer; }
   font-variant-numeric: tabular-nums;
 }
 
+/* Link from the profile summary through to the full stats page. */
+.stat-more {
+  margin-left: auto; align-self: center;
+  font-size: 13px; font-weight: 600; color: var(--accent);
+}
+.stat-more:hover { text-decoration: underline; }
+
+/* ---------- Stats page ---------- */
+.stats-since { margin: -2px 0 22px; font-size: 13.5px; }
+
+.stats-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px;
+}
+.stats-panel {
+  background: var(--bg-elev); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); padding: 6px 20px 20px;
+}
+.stats-panel .disc-head { margin: 16px 0 14px; font-size: 15px; }
+
+/* Rating-distribution histogram */
+.hist { display: flex; flex-direction: column; gap: 7px; }
+.hist-row { display: flex; align-items: center; gap: 12px; }
+.hist-label {
+  flex: 0 0 42px; text-align: right; font-size: 13px; color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.hist-star { color: var(--accent); margin-left: 1px; }
+.hist-track {
+  flex: 1 1 auto; height: 14px; background: var(--bg-elev-2);
+  border-radius: 999px; overflow: hidden;
+}
+.hist-bar {
+  display: block; height: 100%; min-width: 2px;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+  border-radius: 999px; transition: width 0.5s ease;
+}
+.hist-count {
+  flex: 0 0 30px; font-size: 13px; color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Most-rated artists */
+.toplist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.toprow { display: flex; align-items: center; gap: 11px; }
+.toprank {
+  flex: 0 0 20px; text-align: center; font-size: 13px; font-weight: 700;
+  color: var(--text-faint); font-variant-numeric: tabular-nums;
+}
+.topname {
+  flex: 0 0 34%; font-size: 14px; color: var(--text-strong); font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.topmeter {
+  flex: 1 1 auto; height: 10px; background: var(--bg-elev-2);
+  border-radius: 999px; overflow: hidden;
+}
+.topmeter-fill {
+  display: block; height: 100%; min-width: 2px; background: var(--accent);
+  border-radius: 999px; transition: width 0.5s ease;
+}
+.topmeta {
+  flex: 0 0 auto; font-size: 12px; color: var(--text-dim);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+/* 12-month activity column chart */
+.months { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding-top: 8px; }
+.month-col {
+  flex: 1 1 0; display: flex; flex-direction: column; align-items: center;
+  gap: 5px; height: 100%; justify-content: flex-end;
+}
+.month-count {
+  font-size: 11px; color: var(--text-dim); height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.month-bar-wrap { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; }
+.month-bar {
+  width: 100%; min-height: 0;
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  border-radius: 5px 5px 0 0; transition: height 0.5s ease;
+}
+.month-label { font-size: 11px; color: var(--text-faint); }
+
+/* Mobile layout is gated on a touch device (coarse pointer + no hover), not just a
+   narrow viewport — so a resized or zoomed *desktop* window keeps the desktop UI,
+   and only real phones/tablets get the mobile version. */
+@media (max-width: 640px) and (pointer: coarse) and (hover: none) {
+  .stats-grid { grid-template-columns: 1fr; }
+  .topname { flex-basis: 30%; }
+}
+
 /* ---------- Auth / forms ---------- */
 .auth-wrap { max-width: 380px; margin: 40px auto; }
 .auth-wrap h1 { text-align: center; }
@@ -490,7 +592,7 @@ button { font-family: inherit; cursor: pointer; }
   font-size: 15px; line-height: 1; padding: 6px 8px; border-radius: 6px;
 }
 .verify-banner .vb-close:hover { color: var(--text-strong); background: var(--bg-elev-2); }
-@media (max-width: 640px) {
+@media (max-width: 640px) and (pointer: coarse) and (hover: none) {
   .verify-banner { padding: 10px 14px; gap: 8px; font-size: 13px; }
 }
 
@@ -614,7 +716,7 @@ button { font-family: inherit; cursor: pointer; }
 .fav-a { font-size: 12px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fav-empty { grid-column: 1 / -1; color: var(--text-dim); font-size: 13.5px; padding: 6px 0; }
 
-@media (max-width: 560px) { .fav-row { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 560px) and (pointer: coarse) and (hover: none) { .fav-row { grid-template-columns: repeat(3, 1fr); } }
 
 /* Favorites editor modal */
 .fav-modal { max-width: 520px; max-height: 82vh; overflow-y: auto; }
@@ -891,7 +993,7 @@ button { font-family: inherit; cursor: pointer; }
 .addlist-row:hover { border-color: var(--accent); background: var(--bg-elev-2); }
 .addlist-t { font-weight: 600; color: var(--text-strong); }
 
-@media (max-width: 640px) {
+@media (max-width: 640px) and (pointer: coarse) and (hover: none) {
   /* --- Top bar: brand + utilities on row 1, full-width search on row 2 --- */
   .topbar { flex-wrap: wrap; gap: 10px 12px; padding: 10px 14px; }
   .search-form { order: 3; flex-basis: 100%; max-width: none; }
@@ -942,6 +1044,6 @@ button { font-family: inherit; cursor: pointer; }
   .avatar-lg { width: 72px; height: 72px; font-size: 30px; }
 }
 /* On the tightest screens the mark alone carries the brand, freeing room for search. */
-@media (max-width: 420px) {
+@media (max-width: 420px) and (pointer: coarse) and (hover: none) {
   .brand-word { display: none; }
 }

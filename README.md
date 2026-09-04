@@ -33,6 +33,9 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   personalized _"Recommended for you"_ built from listeners whose taste lines up with yours.
 - **Profiles** — every user has a public page with their log, stats (count, average score,
   albums vs. tracks, favorites), their lists, and the comments they've left around the site.
+- **Stats & insights** — a personal analytics page charting your rating distribution
+  (full half-star scale), most-rated artists, and your logging activity over the last
+  12 months — all computed from your own log.
 - **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
   you've rated); they headline your profile for everyone to see.
 - **Notifications** — get notified when someone follows you or comments on / likes one of your
@@ -88,17 +91,22 @@ IP), auto-expires, and stays on regardless of that flag.
 ```
 sound-check-web/
 ├─ server/
-│  ├─ index.js     Express app; mounts routes and serves the frontend
-│  ├─ db.js        SQLite schema (users, entries) via better-sqlite3
-│  ├─ auth.js      register / login / me  (JWT + bcrypt)
-│  ├─ music.js     Deezer search: artists → full discography → tracks
+│  ├─ index.js     Entry point — starts the HTTP server (listens on PORT)
+│  ├─ app.js       Express app: wires middleware, mounts routes, serves the frontend
+│  ├─ db.js        SQLite schema (users, entries, sessions, …) via better-sqlite3
+│  ├─ auth.js      register / login / sessions / verify / reset  (JWT + bcrypt)
+│  ├─ security.js  cookies, CSRF, and hardening headers (CSP, HSTS, …)
+│  ├─ deezer.js    Deezer API client + shape normalizers (one internal vocabulary)
+│  ├─ music.js     catalog search: artists → full discography → tracks
 │  ├─ entries.js   ratings CRUD, batch averages, feed, and public profiles
+│  ├─ social.js    follows, likes, comments, and notifications
 │  ├─ lists.js     user-curated lists (create / edit / reorder / share)
 │  ├─ discover.js  trending, top-rated, and taste-based recommendations
-│  ├─ security.js  cookies, CSRF, and hardening headers (CSP, HSTS, …)
+│  ├─ recommend.js home shelves — new releases + picks from your own reviews
 │  ├─ email.js     email format + DNS deliverability validation
 │  ├─ mailer.js    sends verification-code emails over SMTP (nodemailer)
-│  └─ rateLimit.js per-IP fixed-window rate limiter
+│  ├─ rateLimit.js per-IP fixed-window rate limiter
+│  └─ seed.js      populates sample users + ratings (npm run seed)
 ├─ public/
 │  ├─ index.html   app shell
 │  ├─ styles.css   dark, music-first theme
@@ -129,7 +137,10 @@ sound-check-web/
 | GET    | `/api/items/:source_id`       | –    | Avg rating + all reviews for item |
 | POST   | `/api/items/averages`         | –    | Batch community avg for source_ids |
 | GET    | `/api/discover`               | –    | Trending, top-rated, recommended  |
+| GET    | `/api/new-releases`           | –    | Recently released albums (home shelf) |
+| GET    | `/api/recommendations`        | ✓    | Picks from artists you rated highly |
 | GET    | `/api/entries`                | ✓    | Your log + stats                 |
+| GET    | `/api/stats`                  | ✓    | Rating distribution, top artists, monthly activity |
 | POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |
 | DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
 | GET    | `/api/favorites`              | ✓    | Your top-5 albums & songs        |
@@ -147,6 +158,16 @@ sound-check-web/
 | DELETE | `/api/notifications`          | ✓    | Clear all your notifications      |
 | GET    | `/api/feed`                   | –    | Recent activity from all users   |
 | GET    | `/api/users/:username`        | –    | Public profile + stats + top-5s  |
+| POST   | `/api/users/:username/follow` | ✓    | Follow a user                    |
+| DELETE | `/api/users/:username/follow` | ✓    | Unfollow a user                  |
+| GET    | `/api/users/:username/followers` | –  | A user's followers               |
+| GET    | `/api/users/:username/following` | –  | Who a user follows               |
+| POST   | `/api/entries/:id/like`       | ✓    | Like a rating                    |
+| DELETE | `/api/entries/:id/like`       | ✓    | Unlike a rating                  |
+| GET    | `/api/entries/:id/comments`   | –    | Comments on a rating             |
+| POST   | `/api/entries/:id/comments`   | ✓    | Comment on a rating              |
+| DELETE | `/api/comments/:id`           | ✓    | Delete your comment              |
+| GET    | `/api/health`                 | –    | Liveness check (`{ ok: true }`)  |
 
 ## Security
 

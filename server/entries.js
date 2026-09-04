@@ -57,6 +57,75 @@ router.get('/entries', authRequired, (req, res) => {
   res.json({ entries: rows, stats: stats(rows) });
 });
 
+// GET /api/stats  — a deeper analytics view of the signed-in user's own log:
+// rating distribution, most-rated artists, and monthly activity. Everything is
+// derived from their `entries`, so it needs no external calls.
+router.get('/stats', authRequired, (req, res) => {
+  const uid = req.user.id;
+
+  const rows = db
+    .prepare('SELECT rating, item_type, is_favorite FROM entries WHERE user_id = ?')
+    .all(uid);
+
+  // Rating distribution across every half-star bucket (5.0 → 0.5), zero-filled so
+  // the histogram always shows the full scale even for gaps.
+  const byRating = new Map(
+    db
+      .prepare('SELECT rating, COUNT(*) AS n FROM entries WHERE user_id = ? GROUP BY rating')
+      .all(uid)
+      .map((r) => [r.rating, r.n])
+  );
+  const distribution = [];
+  for (let half = 10; half >= 1; half -= 1) {
+    const rating = half / 2;
+    distribution.push({ rating, count: byRating.get(rating) || 0 });
+  }
+
+  // The artists this user has logged most (ties broken by how highly they rate them).
+  const topArtists = db
+    .prepare(
+      `SELECT MAX(artist) AS artist, COUNT(*) AS count, ROUND(AVG(rating), 2) AS average
+         FROM entries
+        WHERE user_id = ? AND TRIM(artist) <> ''
+        GROUP BY lower(artist)
+        ORDER BY count DESC, average DESC, MAX(updated_at) DESC
+        LIMIT 8`
+    )
+    .all(uid);
+
+  // Monthly logging activity for the trailing 12 months (zero-filled). Prefer the
+  // user's "date listened" when set, else when the rating was created.
+  const monthCounts = new Map(
+    db
+      .prepare(
+        `SELECT strftime('%Y-%m', COALESCE(listened_on, created_at)) AS month, COUNT(*) AS n
+           FROM entries WHERE user_id = ? GROUP BY month`
+      )
+      .all(uid)
+      .map((r) => [r.month, r.n])
+  );
+  const byMonth = [];
+  const cursor = new Date();
+  cursor.setDate(1);
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(cursor.getFullYear(), cursor.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    byMonth.push({ month: key, count: monthCounts.get(key) || 0 });
+  }
+
+  const first = db
+    .prepare('SELECT MIN(COALESCE(listened_on, created_at)) AS first FROM entries WHERE user_id = ?')
+    .get(uid);
+
+  res.json({
+    stats: stats(rows),
+    distribution,
+    topArtists,
+    byMonth,
+    since: first?.first || null,
+  });
+});
+
 // GET /api/entries/:source_id  — the user's rating for one item (or null)
 router.get('/entries/by-source/:source_id', authRequired, (req, res) => {
   const row = db
