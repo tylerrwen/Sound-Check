@@ -98,6 +98,18 @@ place — mapped to the [OWASP Top 10](https://owasp.org/www-project-top-ten/).
 - Avatars are accepted only as `data:` URLs with an allow-listed image MIME type,
   size-capped (2 MB), and written with a server-controlled filename.
 
+## Automated security checks (CI)
+Every push and pull request to `main` runs a GitHub Actions pipeline:
+- **Tests** — the full `node --test` suite, including the authorization tests above.
+- **Dependency audit** — `npm audit --omit=dev --audit-level=high` fails the build
+  on any known high/critical vulnerability in runtime dependencies.
+- **Secret scanning** — [gitleaks](https://github.com/gitleaks/gitleaks) scans the
+  full git history so a committed credential fails CI (and is caught even if later
+  removed from the tip).
+- **Static analysis (SAST)** — [CodeQL](https://codeql.github.com/) runs the
+  `security-extended` query suite on every push/PR plus a weekly scheduled scan;
+  findings surface under **Security → Code scanning**.
+
 ## Known limitations / non-goals
 - No multi-factor auth yet (see the project roadmap — the next hardening tier).
 - Registration reports "username or email already taken," which is a deliberate

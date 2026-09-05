@@ -1,6 +1,7 @@
 # ♫ Sound-Check
 
 [![CI](https://github.com/tylerrwen/Sound-Check/actions/workflows/ci.yml/badge.svg)](https://github.com/tylerrwen/Sound-Check/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/tylerrwen/Sound-Check/actions/workflows/codeql.yml/badge.svg)](https://github.com/tylerrwen/Sound-Check/actions/workflows/codeql.yml)
 
 A **social music diary** — search real artists, browse their albums and tracks, then
 rate (½–5 stars), review, favorite, and log what you've been listening to. Every rating
