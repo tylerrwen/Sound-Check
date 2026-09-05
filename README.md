@@ -18,6 +18,9 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
 
 - **Accounts** — register / log in (passwords hashed with bcrypt, sessions via JWT), plus an
   uploadable profile picture that appears on your profile, in the nav, and across the feed.
+- **Account security** — a settings page to change your password and audit active sessions:
+  see the device, IP, and last-seen time for each, revoke any one, or sign out every other
+  device. Changing your password signs all other devices out.
 - **Real catalog search** — find artists (with live as-you-type suggestions), drill into their
   discography, open an album to see its tracks.
 - **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
@@ -131,6 +134,10 @@ sound-check-web/
 | POST   | `/api/auth/verify/resend`     | ✓    | Email a fresh verification code  |
 | PUT    | `/api/auth/avatar`            | ✓    | Upload a profile picture         |
 | DELETE | `/api/auth/avatar`            | ✓    | Remove your profile picture      |
+| POST   | `/api/auth/password`          | ✓    | Change password (revokes other sessions) |
+| GET    | `/api/auth/sessions`          | ✓    | List your active sessions        |
+| DELETE | `/api/auth/sessions/:id`      | ✓    | Revoke one of your sessions      |
+| POST   | `/api/auth/logout-others`     | ✓    | Sign out every other device      |
 | GET    | `/api/search?q=`              | –    | Search artists                   |
 | GET    | `/api/artists/:id/albums`     | –    | An artist's discography          |
 | GET    | `/api/albums/:id`             | –    | Album details + track listing    |

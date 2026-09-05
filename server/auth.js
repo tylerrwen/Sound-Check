@@ -125,6 +125,9 @@ const avatarLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 30, message: 'T
 const resendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many code requests. Please wait a few minutes.' });
 const forgotLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many reset requests. Please wait a few minutes.' });
 const resetLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: 'Too many attempts. Please wait a few minutes.' });
+// Changing a password requires the current one; throttle so it can't be used as a
+// password-guessing oracle by an attacker who has hijacked a session.
+const passwordLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many attempts. Please wait a few minutes.' });
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // SC_AVATARS_DIR lets tests write uploads to a throwaway directory.
@@ -142,14 +145,47 @@ function clearAvatarFiles(userId) {
   }
 }
 
+// Best-effort client IP: honor the first X-Forwarded-For hop (if present) so the
+// value is meaningful behind a proxy, otherwise fall back to the socket address.
+function clientIp(req) {
+  if (!req) return null;
+  const fwd = req.headers?.['x-forwarded-for'];
+  if (fwd) return String(fwd).split(',')[0].trim().slice(0, 64) || null;
+  return String(req.socket?.remoteAddress || req.ip || '').slice(0, 64) || null;
+}
+
+// Turn a raw User-Agent into a short "Chrome on Windows" label for the sessions
+// list. Order matters — Edge/Opera advertise "Chrome" too, so check them first.
+function describeUA(ua) {
+  if (!ua) return 'Unknown device';
+  const browser = /Edg\//.test(ua) ? 'Edge'
+    : /OPR\/|Opera/.test(ua) ? 'Opera'
+    : /Firefox\//.test(ua) ? 'Firefox'
+    : /Chrome\//.test(ua) ? 'Chrome'
+    : /Safari\//.test(ua) ? 'Safari'
+    : 'Browser';
+  const os = /Windows/.test(ua) ? 'Windows'
+    : /Android/.test(ua) ? 'Android'
+    : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+    : /Mac OS X|Macintosh/.test(ua) ? 'macOS'
+    : /Linux/.test(ua) ? 'Linux'
+    : 'Unknown OS';
+  return `${browser} on ${os}`;
+}
+
 // Open a session: record a server-side row and mint a JWT whose id ("jti") is
 // that row's key. The token is only valid while the row exists, so logout / reset
-// can revoke it. Opportunistically sweeps expired rows so the table stays small.
-function createSession(user) {
+// can revoke it. Captures the device + IP so the user can audit active sessions.
+// Opportunistically sweeps expired rows so the table stays small.
+function createSession(user, req) {
   db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
   const sid = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE).toISOString();
-  db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(sid, user.id, expiresAt);
+  const ua = String(req?.headers?.['user-agent'] || '').slice(0, 400) || null;
+  db.prepare(
+    `INSERT INTO sessions (id, user_id, expires_at, user_agent, ip, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, datetime('now'))`
+  ).run(sid, user.id, expiresAt, ua, clientIp(req));
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, {
     expiresIn: TOKEN_TTL,
     jwtid: sid,
@@ -169,6 +205,8 @@ function verifySession(token) {
   if (!payload.jti) return null;
   const session = db.prepare('SELECT expires_at FROM sessions WHERE id = ?').get(payload.jti);
   if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
+  // Touch last-seen so the sessions list reflects real recency.
+  db.prepare("UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?").run(payload.jti);
   return payload;
 }
 
@@ -296,7 +334,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   // New accounts start unverified; email them a code to confirm ownership.
   await issueVerificationCode(user);
 
-  const token = createSession(user);
+  const token = createSession(user, req);
   setSessionCookies(res, token);
   res.status(201).json({ token, user: publicUser(user) });
 });
@@ -329,7 +367,7 @@ router.post('/login', loginLimiter, (req, res) => {
   }
 
   clearLoginFailures(user.id);
-  const token = createSession(user);
+  const token = createSession(user, req);
   setSessionCookies(res, token);
   res.json({ token, user: publicUser(user) });
 });
@@ -340,6 +378,67 @@ router.post('/logout', (req, res) => {
   if (payload?.jti) db.prepare('DELETE FROM sessions WHERE id = ?').run(payload.jti);
   clearSessionCookies(res);
   res.json({ ok: true });
+});
+
+// POST /api/auth/password  — change password (requires the current one). On
+// success, revoke every *other* session so a hijacked device is kicked out while
+// the user stays signed in here.
+router.post('/password', passwordLimiter, authRequired, (req, res) => {
+  const current = String(req.body?.current || '');
+  const password = String(req.body?.password || '');
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  // Google-only accounts never set a password, so there's nothing to change.
+  if (!user.password_hash) {
+    return res.status(400).json({ error: 'This account signs in with Google and has no password to change.' });
+  }
+  if (!bcrypt.compareSync(current, user.password_hash)) {
+    return res.status(401).json({ error: 'Your current password is incorrect.' });
+  }
+  const pwProblem = passwordProblem(password);
+  if (pwProblem) return res.status(400).json({ error: pwProblem });
+  if (bcrypt.compareSync(password, user.password_hash)) {
+    return res.status(400).json({ error: 'Your new password must be different from your current one.' });
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 10), user.id);
+  // Keep the current session; sign every other device out.
+  const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(user.id, req.user.jti);
+  res.json({ ok: true, revokedOthers: info.changes });
+});
+
+// GET /api/auth/sessions  — list the caller's active sessions (device + IP +
+// recency), flagging which one is the current device.
+router.get('/sessions', authRequired, (req, res) => {
+  const rows = db.prepare(
+    `SELECT id, user_agent, ip, created_at, last_seen_at
+       FROM sessions WHERE user_id = ?
+       ORDER BY (id = ?) DESC, last_seen_at DESC, created_at DESC`
+  ).all(req.user.id, req.user.jti);
+  const sessions = rows.map((s) => ({
+    id: s.id,
+    current: s.id === req.user.jti,
+    device: describeUA(s.user_agent),
+    ip: s.ip || null,
+    created_at: s.created_at,
+    last_seen_at: s.last_seen_at,
+  }));
+  res.json({ sessions });
+});
+
+// DELETE /api/auth/sessions/:id  — revoke one of the caller's own sessions.
+// Scoped by user_id, so a session id can only ever revoke its owner's session.
+router.delete('/sessions/:id', authRequired, (req, res) => {
+  const id = String(req.params.id || '');
+  const info = db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').run(id, req.user.id);
+  res.json({ ok: true, revoked: info.changes });
+});
+
+// POST /api/auth/logout-others  — revoke every session except the current one.
+router.post('/logout-others', authRequired, (req, res) => {
+  const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(req.user.id, req.user.jti);
+  res.json({ ok: true, revoked: info.changes });
 });
 
 // POST /api/auth/forgot  — request a password-reset code by email.
@@ -464,7 +563,7 @@ router.post('/google', loginLimiter, async (req, res) => {
     user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
   }
 
-  const token = createSession(user);
+  const token = createSession(user, req);
   setSessionCookies(res, token);
   res.json({ token, user: publicUser(user) });
 });

@@ -25,6 +25,15 @@ place — mapped to the [OWASP Top 10](https://owasp.org/www-project-top-ten/).
   So **logout is a real revocation** — the token is dead afterward, not merely
   un-cookied — and a **password reset deletes every session for the user** (logs
   all devices out). Expired rows are swept opportunistically.
+- **Self-service session control.** Each session records the device/browser, IP,
+  and last-seen time at sign-in, and the account page lists a user's active
+  sessions so they can **revoke any one** (`DELETE /api/auth/sessions/:id`) or
+  **sign out every other device** (`POST /api/auth/logout-others`). Revocation is
+  scoped by `user_id`, so a session id can only ever revoke its owner's session.
+- **Changing a password requires the current one** (`POST /api/auth/password`,
+  rate-limited so it can't be abused as a password-guessing oracle by a hijacked
+  session), and on success **revokes every other session** — kicking out a device
+  an attacker may have — while keeping the acting session signed in.
 - API/automation clients may instead send the token as a `Bearer` header.
 - **Password-strength rules** at registration: at least 8 characters, one
   uppercase letter, and one special character (validated server-side).

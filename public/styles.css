@@ -450,6 +450,28 @@ button { font-family: inherit; cursor: pointer; }
 }
 .stat-more:hover { text-decoration: underline; }
 
+/* ---------- Account & security (settings) ---------- */
+.settings-panel {
+  background: var(--bg-elev); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); padding: 18px 20px 20px;
+  margin-bottom: 18px; max-width: 560px;
+}
+.settings-h { margin: 0 0 4px; font-size: 17px; }
+.settings-note { font-size: 13px; margin: 0 0 14px; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.settings-head .settings-h { margin-bottom: 0; }
+.session-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 0; border-top: 1px solid var(--line);
+}
+.session-row:first-child { border-top: none; }
+.session-device { font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.session-meta { font-size: 12.5px; margin-top: 2px; }
+.session-badge {
+  font-size: 11px; font-weight: 700; color: var(--accent-dark);
+  background: var(--accent); border-radius: 999px; padding: 1px 8px;
+}
+
 /* ---------- Stats page ---------- */
 .stats-since { margin: -2px 0 22px; font-size: 13.5px; }
 

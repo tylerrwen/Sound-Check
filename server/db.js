@@ -198,4 +198,12 @@ if (!userCols.includes('email_verified')) {
   db.exec('UPDATE users SET email_verified = 1');
 }
 
+// Session metadata: capture the device/browser and IP at sign-in, plus a
+// last-seen timestamp, so the account-security page can show a user their active
+// sessions and let them revoke any that look unfamiliar.
+const sessionCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+if (!sessionCols.includes('user_agent')) db.exec('ALTER TABLE sessions ADD COLUMN user_agent TEXT');
+if (!sessionCols.includes('ip')) db.exec('ALTER TABLE sessions ADD COLUMN ip TEXT');
+if (!sessionCols.includes('last_seen_at')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen_at TEXT');
+
 export default db;

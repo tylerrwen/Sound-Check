@@ -1572,6 +1572,7 @@ async function renderProfile(username) {
             ? `<div class="btn-row">
                  <button class="btn btn-sm" id="avatar-change">${user.avatar_url ? 'Change photo' : 'Add photo'}</button>
                  ${user.avatar_url ? '<button class="btn btn-sm btn-danger" id="avatar-remove">Remove</button>' : ''}
+                 <a class="btn btn-sm" href="#/settings">Settings</a>
                </div>`
             : state.user
               ? `<button class="btn btn-sm ${data.isFollowing ? '' : 'btn-accent'}" id="follow-btn">${data.isFollowing ? 'Following' : 'Follow'}</button>`
@@ -1662,6 +1663,154 @@ async function renderProfile(username) {
       const f = JSON.parse(el.dataset.favOpen);
       const kind = el.dataset.type === 'album' ? 'album' : 'track';
       location.hash = `#/${kind}/${idFromSource(f.source_id)}`;
+    };
+  });
+}
+
+// SQLite stores timestamps as UTC "YYYY-MM-DD HH:MM:SS" (no zone marker). Parse
+// them as UTC and render a short "3 hours ago" style label.
+function timeAgo(ts) {
+  if (!ts) return 'unknown';
+  const then = new Date(String(ts).replace(' ', 'T') + 'Z').getTime();
+  if (Number.isNaN(then)) return 'unknown';
+  const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (secs < 60) return 'just now';
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins} minute${mins === 1 ? '' : 's'} ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} hour${hrs === 1 ? '' : 's'} ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`;
+  return new Date(then).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+// Account & security: change password + audit/revoke active sessions.
+async function renderSettings() {
+  if (!state.user) return (location.hash = '#/login');
+  loading();
+
+  viewEl.innerHTML = `
+    <div class="section-title">Account &amp; security</div>
+
+    <div class="settings-panel">
+      <h2 class="settings-h">Change password</h2>
+      <p class="muted settings-note">Changing your password signs you out of every other device.</p>
+      <form id="pw-form" autocomplete="off">
+        <div class="form-error" id="pw-err"></div>
+        <div class="field">
+          <label for="pw-current">Current password</label>
+          <input type="password" id="pw-current" autocomplete="current-password" />
+        </div>
+        <div class="field">
+          <label for="pw-new">New password</label>
+          <input type="password" id="pw-new" autocomplete="new-password" />
+        </div>
+        <div class="field">
+          <label for="pw-confirm">Confirm new password</label>
+          <input type="password" id="pw-confirm" autocomplete="new-password" />
+        </div>
+        <p class="muted settings-note">At least 8 characters, one capital letter, and one special character.</p>
+        <button type="submit" class="btn btn-accent" id="pw-submit">Update password</button>
+      </form>
+    </div>
+
+    <div class="settings-panel">
+      <div class="settings-head">
+        <h2 class="settings-h">Active sessions</h2>
+        <button class="btn btn-sm" id="logout-others" hidden>Log out all other devices</button>
+      </div>
+      <p class="muted settings-note">Devices currently signed in to your account. Revoke any you don't recognize.</p>
+      <div id="sessions-list"><div class="muted">Loading sessions…</div></div>
+    </div>`;
+
+  wirePasswordForm();
+  loadSessions();
+}
+
+function wirePasswordForm() {
+  const form = document.getElementById('pw-form');
+  const err = document.getElementById('pw-err');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    const current = document.getElementById('pw-current').value;
+    const password = document.getElementById('pw-new').value;
+    const confirm = document.getElementById('pw-confirm').value;
+    if (password !== confirm) {
+      err.textContent = 'The new passwords do not match.';
+      return;
+    }
+    const btn = document.getElementById('pw-submit');
+    btn.disabled = true;
+    try {
+      await api('/auth/password', { method: 'POST', body: { current, password } });
+      form.reset();
+      toast('Password updated ✓ Other devices signed out.');
+      loadSessions(); // the revocation just changed the list
+    } catch (ex) {
+      err.textContent = ex.message;
+    }
+    btn.disabled = false;
+  };
+}
+
+function sessionRow(s) {
+  const meta = [s.ip ? `IP ${esc(s.ip)}` : null, `active ${esc(timeAgo(s.last_seen_at))}`]
+    .filter(Boolean)
+    .join(' · ');
+  return `
+    <div class="session-row">
+      <div class="session-main">
+        <div class="session-device">
+          ${esc(s.device)}${s.current ? '<span class="session-badge">This device</span>' : ''}
+        </div>
+        <div class="muted session-meta">${meta}</div>
+      </div>
+      ${s.current ? '' : `<button class="btn btn-sm btn-danger" data-revoke="${esc(s.id)}">Sign out</button>`}
+    </div>`;
+}
+
+async function loadSessions() {
+  const host = document.getElementById('sessions-list');
+  if (!host) return;
+  let sessions;
+  try {
+    ({ sessions } = await api('/auth/sessions'));
+  } catch (err) {
+    host.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+    return;
+  }
+  host.innerHTML = sessions.map(sessionRow).join('');
+
+  // Show the bulk "log out others" control only when there's something to revoke.
+  const others = sessions.filter((s) => !s.current).length;
+  const bulk = document.getElementById('logout-others');
+  if (bulk) {
+    bulk.hidden = others === 0;
+    bulk.onclick = async () => {
+      bulk.disabled = true;
+      try {
+        const res = await api('/auth/logout-others', { method: 'POST' });
+        toast(`Signed out ${res.revoked} other device${res.revoked === 1 ? '' : 's'}.`);
+        loadSessions();
+      } catch (err) {
+        toast(err.message);
+      }
+      bulk.disabled = false;
+    };
+  }
+
+  host.querySelectorAll('[data-revoke]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/auth/sessions/${encodeURIComponent(b.dataset.revoke)}`, { method: 'DELETE' });
+        toast('Session signed out.');
+        loadSessions();
+      } catch (err) {
+        toast(err.message);
+        b.disabled = false;
+      }
     };
   });
 }
@@ -2581,6 +2730,7 @@ async function route() {
       return renderUserLists(state.user.username);
     }
     if (path === 'me') return renderProfile(null);
+    if (path === 'settings') return renderSettings();
     if (path === 'stats') return renderStats();
     if (path === 'notifications') return renderNotifications();
     if (path === 'u') {

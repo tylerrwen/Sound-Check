@@ -337,6 +337,91 @@ test('password reset revokes all existing sessions', async () => {
   assert.equal(after.status, 401);
 });
 
+// ---------- account security: change password + session management ----------
+
+// A JWT's session id ("jti") is its middle segment's `jti` claim; decode without
+// verifying so a test can target a specific session for revocation.
+function jtiOf(token) {
+  return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).jti;
+}
+
+test('changing the password updates it and signs out other sessions', async () => {
+  const u = await makeUser();
+  // A second sign-in opens a second session (token B) for the same account.
+  const tokenB = (await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } })).body.token;
+  assert.ok(tokenB);
+
+  // Change the password from the original session (token A).
+  const change = await req('POST', '/api/auth/password', {
+    token: u.token,
+    body: { current: 'Secret1!', password: 'Newpass1!' },
+  });
+  assert.equal(change.status, 200);
+
+  // The acting session (A) survives; the other session (B) is revoked.
+  assert.equal((await req('GET', '/api/auth/me', { token: u.token })).status, 200);
+  assert.equal((await req('GET', '/api/auth/me', { token: tokenB })).status, 401);
+
+  // The new password logs in; the old one no longer does.
+  assert.equal((await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Newpass1!' } })).status, 200);
+  assert.equal((await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } })).status, 401);
+});
+
+test('changing the password validates the current password and new strength', async () => {
+  const u = await makeUser();
+  // Wrong current password → 401.
+  assert.equal((await req('POST', '/api/auth/password', { token: u.token, body: { current: 'Wrong1!', password: 'Newpass1!' } })).status, 401);
+  // Weak new password → 400.
+  assert.equal((await req('POST', '/api/auth/password', { token: u.token, body: { current: 'Secret1!', password: 'weak' } })).status, 400);
+  // Reusing the current password → 400.
+  assert.equal((await req('POST', '/api/auth/password', { token: u.token, body: { current: 'Secret1!', password: 'Secret1!' } })).status, 400);
+  // None of that changed anything — the original password still works.
+  assert.equal((await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } })).status, 200);
+});
+
+test('active sessions can be listed, revoked individually, and cleared in bulk', async () => {
+  const u = await makeUser();
+  const b = (await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } })).body.token;
+  const c = (await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } })).body.token;
+
+  // Three live sessions: A (register), B, C. Listing from A flags exactly one current.
+  const list = await req('GET', '/api/auth/sessions', { token: u.token });
+  assert.equal(list.status, 200);
+  assert.equal(list.body.sessions.length, 3);
+  assert.equal(list.body.sessions.filter((s) => s.current).length, 1);
+  assert.equal(list.body.sessions.find((s) => s.current).id, jtiOf(u.token));
+
+  // Revoke session B by id (from A): B dies, C is untouched.
+  const del = await req('DELETE', `/api/auth/sessions/${jtiOf(b)}`, { token: u.token });
+  assert.equal(del.status, 200);
+  assert.equal(del.body.revoked, 1);
+  assert.equal((await req('GET', '/api/auth/me', { token: b })).status, 401);
+  assert.equal((await req('GET', '/api/auth/me', { token: c })).status, 200);
+
+  // "Log out others" from A revokes C too, leaving only A.
+  const others = await req('POST', '/api/auth/logout-others', { token: u.token });
+  assert.equal(others.status, 200);
+  assert.equal((await req('GET', '/api/auth/me', { token: c })).status, 401);
+  assert.equal((await req('GET', '/api/auth/me', { token: u.token })).status, 200);
+  assert.equal((await req('GET', '/api/auth/sessions', { token: u.token })).body.sessions.length, 1);
+});
+
+test('one user cannot revoke another user’s session', async () => {
+  const a = await makeUser();
+  const b = await makeUser();
+  // b tries to delete a's session by id — scoped by user_id, so nothing is revoked.
+  const del = await req('DELETE', `/api/auth/sessions/${jtiOf(a.token)}`, { token: b.token });
+  assert.equal(del.status, 200);
+  assert.equal(del.body.revoked, 0);
+  assert.equal((await req('GET', '/api/auth/me', { token: a.token })).status, 200);
+});
+
+test('session management requires authentication', async () => {
+  assert.equal((await req('GET', '/api/auth/sessions')).status, 401);
+  assert.equal((await req('POST', '/api/auth/logout-others')).status, 401);
+  assert.equal((await req('POST', '/api/auth/password', { body: { current: 'x', password: 'Newpass1!' } })).status, 401);
+});
+
 test('email validation: format check + DNS deliverability (with fake resolver)', async () => {
   const { isValidEmailFormat, emailDomainDeliverable } = await import('../server/email.js');
 
