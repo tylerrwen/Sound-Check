@@ -41,20 +41,95 @@ function stats(rows) {
   };
 }
 
-// GET /api/entries  — the signed-in user's own log
+// --- Tags -----------------------------------------------------------------
+
+const MAX_TAGS = 8;
+const MAX_TAG_LEN = 24;
+
+// Normalize a raw tags array: lowercase, collapse whitespace, drop blanks/dupes,
+// and cap both the length of each tag and the number of tags.
+function normalizeTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const t of raw) {
+    const tag = String(t || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, MAX_TAG_LEN);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+
+// Attach a sorted `tags` array to each entry row in one round trip.
+function attachTags(rows) {
+  if (!rows.length) return rows;
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+  const tagRows = db
+    .prepare(`SELECT entry_id, tag FROM entry_tags WHERE entry_id IN (${placeholders}) ORDER BY tag`)
+    .all(...ids);
+  const byId = new Map();
+  for (const tr of tagRows) {
+    if (!byId.has(tr.entry_id)) byId.set(tr.entry_id, []);
+    byId.get(tr.entry_id).push(tr.tag);
+  }
+  for (const r of rows) r.tags = byId.get(r.id) || [];
+  return rows;
+}
+
+// Replace all tags for one entry (atomic).
+const replaceTags = db.transaction((entryId, tags) => {
+  db.prepare('DELETE FROM entry_tags WHERE entry_id = ?').run(entryId);
+  const ins = db.prepare('INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)');
+  for (const t of tags) ins.run(entryId, t);
+});
+
+// A user's distinct tags with usage counts, most-used first (for filter chips).
+function userTags(userId) {
+  return db
+    .prepare(
+      `SELECT et.tag AS tag, COUNT(*) AS count
+         FROM entry_tags et JOIN entries e ON e.id = et.entry_id
+        WHERE e.user_id = ?
+        GROUP BY et.tag
+        ORDER BY count DESC, et.tag ASC`
+    )
+    .all(userId);
+}
+
+// Escape LIKE wildcards in user input so a literal % or _ isn't treated specially.
+function escapeLike(s) {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+// GET /api/entries  — the signed-in user's own log. Supports free-text search
+// (?q= over title/artist/review), tag filtering (?tag=), a type filter, and sort.
 router.get('/entries', authRequired, (req, res) => {
   const type = req.query.type;
   const sort = ALLOWED_SORT[req.query.sort] || ALLOWED_SORT.recent;
-  const params = [req.user.id];
-  let where = 'user_id = ?';
+  const q = String(req.query.q || '').trim().slice(0, 100);
+  const tag = String(req.query.tag || '').trim().toLowerCase().slice(0, MAX_TAG_LEN);
+
+  const params = { uid: req.user.id };
+  let where = 'user_id = @uid';
   if (type === 'album' || type === 'track') {
-    where += ' AND item_type = ?';
-    params.push(type);
+    where += ' AND item_type = @type';
+    params.type = type;
   }
-  const rows = db
-    .prepare(`SELECT * FROM entries WHERE ${where} ORDER BY ${sort}`)
-    .all(...params);
-  res.json({ entries: rows, stats: stats(rows) });
+  if (q) {
+    where += " AND (title LIKE @q ESCAPE '\\' OR artist LIKE @q ESCAPE '\\' OR review LIKE @q ESCAPE '\\')";
+    params.q = `%${escapeLike(q)}%`;
+  }
+  if (tag) {
+    where += ' AND id IN (SELECT entry_id FROM entry_tags WHERE tag = @tag)';
+    params.tag = tag;
+  }
+
+  const rows = db.prepare(`SELECT * FROM entries WHERE ${where} ORDER BY ${sort}`).all(params);
+  attachTags(rows);
+  res.json({ entries: rows, stats: stats(rows), tags: userTags(req.user.id) });
 });
 
 // GET /api/stats  — a deeper analytics view of the signed-in user's own log:
@@ -113,6 +188,18 @@ router.get('/stats', authRequired, (req, res) => {
     byMonth.push({ month: key, count: monthCounts.get(key) || 0 });
   }
 
+  // The tags this user leans on most (ties broken by how highly they rate them).
+  const topTags = db
+    .prepare(
+      `SELECT et.tag AS tag, COUNT(*) AS count, ROUND(AVG(e.rating), 2) AS average
+         FROM entry_tags et JOIN entries e ON e.id = et.entry_id
+        WHERE e.user_id = ?
+        GROUP BY et.tag
+        ORDER BY count DESC, average DESC, et.tag ASC
+        LIMIT 8`
+    )
+    .all(uid);
+
   const first = db
     .prepare('SELECT MIN(COALESCE(listened_on, created_at)) AS first FROM entries WHERE user_id = ?')
     .get(uid);
@@ -121,6 +208,7 @@ router.get('/stats', authRequired, (req, res) => {
     stats: stats(rows),
     distribution,
     topArtists,
+    topTags,
     byMonth,
     since: first?.first || null,
   });
@@ -131,6 +219,7 @@ router.get('/entries/by-source/:source_id', authRequired, (req, res) => {
   const row = db
     .prepare('SELECT * FROM entries WHERE user_id = ? AND source_id = ?')
     .get(req.user.id, req.params.source_id);
+  if (row) attachTags([row]);
   res.json({ entry: row || null });
 });
 
@@ -184,6 +273,8 @@ router.post('/entries', authRequired, requireVerified, (req, res) => {
       listened_on,
     });
 
+  replaceTags(row.id, normalizeTags(b.tags));
+  attachTags([row]);
   res.status(201).json({ entry: row });
 });
 
@@ -312,6 +403,7 @@ router.get('/feed', authOptional, (req, res) => {
             LIMIT 40`
         )
         .all({ viewer });
+  attachTags(rows);
   res.json({ entries: rows, scope: friends ? 'following' : 'everyone' });
 });
 
@@ -327,6 +419,7 @@ router.get('/users/:username', authOptional, (req, res) => {
       `SELECT e.*, ${CARD_STAT_COLS} FROM entries e WHERE e.user_id = @uid ORDER BY e.updated_at DESC`
     )
     .all({ uid: user.id, viewer: req.user?.id ?? 0 });
+  attachTags(rows);
 
   // Comments this user has left, with the rating they belong to for context.
   const comments = db

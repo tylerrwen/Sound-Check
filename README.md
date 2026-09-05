@@ -23,8 +23,10 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   device. Changing your password signs all other devices out.
 - **Real catalog search** — find artists (with live as-you-type suggestions), drill into their
   discography, open an album to see its tracks.
-- **Rate & review** — half-star ratings, written reviews, favorites, and a "date listened".
-  One rating per item; re-rating updates it in place.
+- **Rate & review** — half-star ratings, written reviews, favorites, a "date listened", and
+  free-form **tags** (genres or moods). One rating per item; re-rating updates it in place.
+- **Searchable log** — a dedicated view of your own ratings with full-text search (title, artist,
+  review), tag and type filters, and sorting; the stats page adds a "top tags" breakdown.
 - **Album _and_ song ratings** — rate a whole album _and_ its individual tracks. Each album page
   shows a signature **"album score vs. track average"** panel — both your own and the community's —
   so you can see when the songs outshine (or trail) the record as a whole.
@@ -147,8 +149,8 @@ sound-check-web/
 | GET    | `/api/discover`               | –    | Trending, top-rated, recommended  |
 | GET    | `/api/new-releases`           | –    | Recently released albums (home shelf) |
 | GET    | `/api/recommendations`        | ✓    | Picks from artists you rated highly |
-| GET    | `/api/entries`                | ✓    | Your log + stats                 |
-| GET    | `/api/stats`                  | ✓    | Rating distribution, top artists, monthly activity |
+| GET    | `/api/entries`                | ✓    | Your log + stats (`?q=` search, `?tag=`, `?type=`, `?sort=`) |
+| GET    | `/api/stats`                  | ✓    | Rating distribution, top artists, top tags, monthly activity |
 | POST   | `/api/entries`                | ✓    | Create/update a rating (upsert)  |
 | DELETE | `/api/entries/:id`            | ✓    | Remove a rating                  |
 | GET    | `/api/favorites`              | ✓    | Your top-5 albums & songs        |

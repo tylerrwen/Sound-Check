@@ -247,6 +247,22 @@ function idFromSource(source_id) {
   return source_id.split(':')[1];
 }
 
+// Split a comma-separated tag input into a clean array (the server re-normalizes).
+function parseTags(text) {
+  return String(text || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+// Render an entry's tags as chips that link to the log filtered by that tag.
+function tagChips(tags) {
+  if (!tags || !tags.length) return '';
+  return `<div class="tag-row">${tags
+    .map((t) => `<a class="tag-chip" href="#/log/${encodeURIComponent(t)}">${esc(t)}</a>`)
+    .join('')}</div>`;
+}
+
 // ---------- Session ----------
 function setSession(user) {
   state.user = user;
@@ -635,6 +651,7 @@ async function openRateModal(item) {
     review: existing ? existing.review : '',
     favorite: existing ? !!existing.is_favorite : false,
     listened_on: existing ? existing.listened_on || '' : '',
+    tags: existing && existing.tags ? existing.tags : [],
   };
 
   modalRoot.hidden = false;
@@ -663,6 +680,12 @@ async function openRateModal(item) {
       <div class="field">
         <label>Date listened (optional)</label>
         <input type="date" id="rv-date" value="${esc(state_local.listened_on)}" />
+      </div>
+      <div class="field">
+        <label>Tags (optional)</label>
+        <input type="text" id="rv-tags" placeholder="e.g. rock, chill, 2024"
+               value="${esc(state_local.tags.join(', '))}" />
+        <div class="field-hint">Comma-separated genres or moods — filter your log by them later.</div>
       </div>
       <label class="check-row">
         <input type="checkbox" id="rv-fav" ${state_local.favorite ? 'checked' : ''} /> ❤ Mark as favorite
@@ -752,6 +775,7 @@ async function openRateModal(item) {
           review: document.getElementById('rv-review').value,
           is_favorite: document.getElementById('rv-fav').checked,
           listened_on: document.getElementById('rv-date').value || null,
+          tags: parseTags(document.getElementById('rv-tags').value),
         },
       });
       close();
@@ -776,6 +800,7 @@ async function openRateModal(item) {
         review: existing.review || '',
         is_favorite: !!existing.is_favorite,
         listened_on: existing.listened_on || null,
+        tags: existing.tags || [],
       };
       try {
         await api(`/entries/${existing.id}`, { method: 'DELETE' });
@@ -1020,6 +1045,7 @@ function entryCard(e) {
           ${e.username ? `<a class="badge badge-user" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</a>` : `<span class="badge">${e.item_type}</span>`}
         </div>
         ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
+        ${tagChips(e.tags)}
         <div class="card-foot">
           <button class="like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" title="Like this rating">
             <span class="heart">♥</span> <span class="like-n">${e.like_count || 0}</span>
@@ -1594,7 +1620,10 @@ async function renderProfile(username) {
 
     ${listsSection(user.username, lists, isMe)}
 
-    <div class="section-title">${isMe ? 'Your log' : 'Their log'}</div>
+    <div class="section-title">
+      ${isMe ? 'Your log' : 'Their log'}
+      ${isMe && entries.length ? '<a class="stat-more" href="#/log">Search &amp; filter →</a>' : ''}
+    </div>
     ${
       entries.length
         ? `<div class="grid">${entries.map(entryCard).join('')}</div>`
@@ -1819,10 +1848,103 @@ const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep
 
 // A deeper analytics view of your own log: rating distribution, most-rated
 // artists, and monthly activity. All numbers come from /api/stats (own data).
+// Your log: full-text search + tag/type filters + sort over your own ratings.
+async function renderLog(initialTag = '') {
+  if (!state.user) return (location.hash = '#/login');
+  const filters = { q: '', type: '', sort: 'recent', tag: initialTag };
+
+  viewEl.innerHTML = `
+    <div class="section-title">Your log</div>
+    <div class="log-controls">
+      <input type="search" id="log-q" class="log-search" placeholder="Search titles, artists, reviews…" />
+      <select id="log-type" class="log-select" aria-label="Filter by type">
+        <option value="">All types</option>
+        <option value="album">Albums</option>
+        <option value="track">Tracks</option>
+      </select>
+      <select id="log-sort" class="log-select" aria-label="Sort order">
+        <option value="recent">Most recent</option>
+        <option value="rating">Highest rated</option>
+        <option value="title">Title A–Z</option>
+      </select>
+    </div>
+    <div id="log-tags" class="log-tags"></div>
+    <div id="log-results">${'<div class="spinner"><div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>'}</div>`;
+
+  const qEl = document.getElementById('log-q');
+  const typeEl = document.getElementById('log-type');
+  const sortEl = document.getElementById('log-sort');
+
+  let timer = null;
+  qEl.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { filters.q = qEl.value.trim(); load(); }, 220);
+  });
+  typeEl.onchange = () => { filters.type = typeEl.value; load(); };
+  sortEl.onchange = () => { filters.sort = sortEl.value; load(); };
+
+  function renderTagFilter(tags) {
+    const host = document.getElementById('log-tags');
+    if (!host) return;
+    if (!tags || !tags.length) { host.innerHTML = ''; return; }
+    const chips = tags
+      .map(
+        (t) =>
+          `<button class="tag-chip ${filters.tag === t.tag ? 'active' : ''}" data-tag="${esc(t.tag)}">${esc(t.tag)} <span class="tag-n">${t.count}</span></button>`
+      )
+      .join('');
+    host.innerHTML =
+      `<span class="log-tags-label">Filter by tag:</span>${chips}` +
+      (filters.tag ? '<button class="tag-chip tag-clear" data-tag="">clear ✕</button>' : '');
+    host.querySelectorAll('[data-tag]').forEach((b) => {
+      b.onclick = () => {
+        filters.tag = b.dataset.tag;
+        // Keep the URL shareable without triggering a full re-render.
+        history.replaceState(null, '', filters.tag ? `#/log/${encodeURIComponent(filters.tag)}` : '#/log');
+        load();
+      };
+    });
+  }
+
+  async function load() {
+    const results = document.getElementById('log-results');
+    if (!results) return;
+    const params = new URLSearchParams();
+    if (filters.q) params.set('q', filters.q);
+    if (filters.type) params.set('type', filters.type);
+    if (filters.sort && filters.sort !== 'recent') params.set('sort', filters.sort);
+    if (filters.tag) params.set('tag', filters.tag);
+
+    let data;
+    try {
+      data = await api(`/entries${params.toString() ? `?${params}` : ''}`);
+    } catch (err) {
+      results.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
+      return;
+    }
+    renderTagFilter(data.tags);
+    const { entries } = data;
+    const qualifier =
+      (filters.tag ? ` tagged “${esc(filters.tag)}”` : '') +
+      (filters.q ? ` matching “${esc(filters.q)}”` : '');
+    results.innerHTML = entries.length
+      ? `<p class="muted log-count">${entries.length} rating${entries.length === 1 ? '' : 's'}${qualifier}</p>
+         <div class="grid">${entries.map(entryCard).join('')}</div>`
+      : `<div class="center-note">No ratings match your filters.${
+          filters.q || filters.tag || filters.type ? ' Try clearing them.' : ''
+        }</div>`;
+    wireCards();
+    wireLikes();
+    wireComments();
+  }
+
+  load();
+}
+
 async function renderStats() {
   if (!state.user) return (location.hash = '#/login');
   loading();
-  const { stats, distribution, topArtists, byMonth, since } = await api('/stats');
+  const { stats, distribution, topArtists, topTags, byMonth, since } = await api('/stats');
 
   if (!stats.count) {
     viewEl.innerHTML = `
@@ -1854,6 +1976,20 @@ async function renderStats() {
         <span class="topname">${esc(a.artist)}</span>
         <span class="topmeter"><span class="topmeter-fill" style="width:${(a.count / maxArtist) * 100}%"></span></span>
         <span class="topmeta">${a.count}× · ★${a.average}</span>
+      </li>`
+    )
+    .join('');
+
+  // Most-used tags, as a ranked bar list linking into the filtered log.
+  const maxTag = Math.max(1, ...(topTags || []).map((t) => t.count));
+  const tagHtml = (topTags || [])
+    .map(
+      (t, i) => `
+      <li class="toprow">
+        <span class="toprank">${i + 1}</span>
+        <a class="topname topname-link" href="#/log/${encodeURIComponent(t.tag)}">${esc(t.tag)}</a>
+        <span class="topmeter"><span class="topmeter-fill" style="width:${(t.count / maxTag) * 100}%"></span></span>
+        <span class="topmeta">${t.count}× · ★${t.average}</span>
       </li>`
     )
     .join('');
@@ -1899,6 +2035,15 @@ async function renderStats() {
         <ol class="toplist">${artistHtml}</ol>
       </section>
     </div>
+
+    ${
+      topTags && topTags.length
+        ? `<section class="stats-panel">
+             <h2 class="disc-head">Top tags</h2>
+             <ol class="toplist">${tagHtml}</ol>
+           </section>`
+        : ''
+    }
 
     <section class="stats-panel">
       <h2 class="disc-head">Activity · last 12 months</h2>
@@ -2731,6 +2876,7 @@ async function route() {
     }
     if (path === 'me') return renderProfile(null);
     if (path === 'settings') return renderSettings();
+    if (path === 'log') return renderLog(arg ? decodeURIComponent(arg) : '');
     if (path === 'stats') return renderStats();
     if (path === 'notifications') return renderNotifications();
     if (path === 'u') {

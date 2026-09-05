@@ -688,6 +688,83 @@ test('stats require authentication', async () => {
   assert.equal(res.status, 401);
 });
 
+// ---------- tags + log search/filter ----------
+test('entries store normalized tags and echo them back', async () => {
+  const u = await makeUser();
+  const saved = await req('POST', '/api/entries', {
+    token: u.token,
+    // Mixed case, dupes, blanks, and extra whitespace — all normalized server-side.
+    body: albumBody('album:900', { tags: ['Rock', 'rock ', '  Chill  ', '', 'MOODY'] }),
+  });
+  assert.equal(saved.status, 201);
+  assert.deepEqual(saved.body.entry.tags, ['chill', 'moody', 'rock']); // deduped, lowercased, sorted
+
+  // The tags round-trip on the by-source read too.
+  const read = await req('GET', '/api/entries/by-source/album:900', { token: u.token });
+  assert.deepEqual(read.body.entry.tags, ['chill', 'moody', 'rock']);
+
+  // Re-saving with a new tag set replaces the old one (not merge/append).
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:900', { tags: ['jazz'] }) });
+  const again = await req('GET', '/api/entries/by-source/album:900', { token: u.token });
+  assert.deepEqual(again.body.entry.tags, ['jazz']);
+});
+
+test('the log can be filtered by tag and searched by text', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: albumBody('album:910', { title: 'Kid A', artist: 'Radiohead', tags: ['electronic'] }),
+  });
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: albumBody('album:911', { title: 'In Rainbows', artist: 'Radiohead', tags: ['rock'] }),
+  });
+  await req('POST', '/api/entries', {
+    token: u.token,
+    body: { ...albumBody('track:912', { title: 'Windowlicker', artist: 'Aphex Twin', tags: ['electronic'] }), item_type: 'track' },
+  });
+
+  // Tag filter: only the two 'electronic' entries.
+  const byTag = await req('GET', '/api/entries?tag=electronic', { token: u.token });
+  assert.equal(byTag.body.entries.length, 2);
+  assert.ok(byTag.body.entries.every((e) => e.tags.includes('electronic')));
+
+  // Text search matches the artist across both Radiohead entries…
+  const byArtist = await req('GET', '/api/entries?q=radiohead', { token: u.token });
+  assert.equal(byArtist.body.entries.length, 2);
+  // …and a title search narrows to one.
+  const byTitle = await req('GET', '/api/entries?q=windowlicker', { token: u.token });
+  assert.equal(byTitle.body.entries.length, 1);
+  assert.equal(byTitle.body.entries[0].source_id, 'track:912');
+
+  // Combined tag + type filter.
+  const tracks = await req('GET', '/api/entries?tag=electronic&type=track', { token: u.token });
+  assert.equal(tracks.body.entries.length, 1);
+  assert.equal(tracks.body.entries[0].item_type, 'track');
+
+  // The response carries the user's distinct tags with counts for the filter UI.
+  const all = await req('GET', '/api/entries', { token: u.token });
+  const tagMap = Object.fromEntries(all.body.tags.map((t) => [t.tag, t.count]));
+  assert.equal(tagMap.electronic, 2);
+  assert.equal(tagMap.rock, 1);
+
+  // A LIKE wildcard in the query is treated literally, not as "match anything".
+  const literal = await req('GET', '/api/entries?q=%25', { token: u.token });
+  assert.equal(literal.body.entries.length, 0);
+});
+
+test('stats surface the most-used tags', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:920', { rating: 5, tags: ['rock'] }) });
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:921', { rating: 4, tags: ['rock'] }) });
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:922', { rating: 3, tags: ['jazz'] }) });
+
+  const res = await req('GET', '/api/stats', { token: u.token });
+  assert.equal(res.body.topTags[0].tag, 'rock');
+  assert.equal(res.body.topTags[0].count, 2);
+  assert.equal(res.body.topTags[0].average, 4.5);
+});
+
 // ---------- favorites ----------
 test('favorites replace, cap at 5, and de-duplicate', async () => {
   const u = await makeUser();

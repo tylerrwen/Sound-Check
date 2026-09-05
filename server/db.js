@@ -43,6 +43,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_entries_user ON entries(user_id);
   CREATE INDEX IF NOT EXISTS idx_entries_created ON entries(created_at);
 
+  -- Free-form tags on a rating (genres, moods, "workout", "2024-favs", …). One row
+  -- per (entry, tag); cascades with the entry. Lets a user slice their own log and
+  -- stats by tag. Tags are normalized (lowercase/trimmed) before insertion.
+  CREATE TABLE IF NOT EXISTS entry_tags (
+    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    tag      TEXT NOT NULL,
+    PRIMARY KEY (entry_id, tag)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_entry_tags_tag ON entry_tags(tag);
+
   CREATE TABLE IF NOT EXISTS favorites (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
