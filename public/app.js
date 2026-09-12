@@ -69,13 +69,20 @@ const esc = (s) =>
   );
 
 function starHtml(rating) {
+  const r = Math.round((rating || 0) * 2) / 2; // snap to halves — never quarter stars
   let out = '';
   for (let i = 1; i <= 5; i++) {
-    if (rating >= i) out += '★';
-    else if (rating >= i - 0.5) out += '⯨';
-    else out += '<span class="empty">★</span>';
+    if (r >= i) out += '<span class="st full">★</span>';
+    else if (r >= i - 0.5) out += '<span class="st half">★<span class="fill">★</span></span>';
+    else out += '<span class="st empty">★</span>';
   }
   return `<span class="stars">${out}</span>`;
+}
+
+// Display a community average on the half-star scale: one decimal place, so a mean
+// like 3.25 reads as "3.3" instead of exposing quarter-point precision the UI can't show.
+function fmtAvg(x) {
+  return x == null ? x : Math.round(x * 10) / 10;
 }
 
 function cover(url, extraClass = '', icon = '♫') {
@@ -714,8 +721,10 @@ async function openRateModal(item) {
   function paint(val) {
     spans.forEach((sp) => {
       const v = Number(sp.dataset.v);
-      sp.classList.toggle('on', val >= v - 0.25);
-      sp.textContent = val >= v ? '★' : val >= v - 0.5 ? '⯨' : '★';
+      const half = val < v && val >= v - 0.5;
+      sp.classList.toggle('on', val >= v);
+      sp.classList.toggle('half', half);
+      sp.innerHTML = half ? '★<i class="pf">★</i>' : '★';
     });
     label.textContent = val ? `${val} / 5` : 'Click or use ← → to rate (½ steps)';
     starpick.setAttribute('aria-valuenow', val);
@@ -1287,6 +1296,19 @@ async function renderArtist(id) {
   const { artist, albums } = await api(`/artists/${encodeURIComponent(id)}/albums`);
   const name = artist?.name || albums[0]?.artist || 'Artist';
   const image = artist?.image_url || albums[0]?.image_url || null;
+
+  // Community averages for the whole discography in one request — powers the
+  // average rating + rating count shown on each album card below.
+  let avgs = {};
+  try {
+    if (albums.length) {
+      ({ averages: avgs } = await api('/items/averages', {
+        method: 'POST',
+        body: { source_ids: albums.map((a) => a.source_id) },
+      }));
+    }
+  } catch {}
+
   viewEl.innerHTML = `
     <div class="artist-hero">
       ${image ? `<img src="${esc(image)}" alt="" />` : ''}
@@ -1299,13 +1321,13 @@ async function renderArtist(id) {
     <div class="section-title">Discography</div>
     ${
       albums.length
-        ? `<div class="grid">${albums.map(albumCard).join('')}</div>`
+        ? `<div class="grid">${albums.map((a) => albumCard(a, avgs[a.source_id])).join('')}</div>`
         : `<div class="center-note">No albums found for this artist.</div>`
     }`;
   wireCards();
 }
 
-function albumCard(a) {
+function albumCard(a, avg) {
   const year = a.release_date ? String(a.release_date).slice(0, 4) : '';
   const type = a.record_type && a.record_type !== 'album' ? a.record_type : '';
   return `
@@ -1317,6 +1339,12 @@ function albumCard(a) {
           <span class="sub">${esc(year)}</span>
           ${type ? `<span class="badge">${esc(type)}</span>` : ''}
         </div>
+        ${
+          avg && avg.count
+            ? `<div class="card-rating">${starHtml(avg.average)} <b>${fmtAvg(avg.average)}</b></div>
+               <div class="card-rating-count">${avg.count} rating${avg.count === 1 ? '' : 's'}</div>`
+            : ''
+        }
       </div>
     </div>`;
 }
@@ -1330,7 +1358,7 @@ function takePanel(kicker, albumScore, trackAvg, ratedCount, totalTracks) {
       <div class="take-label">${label}</div>
       ${
         val != null
-          ? `<div class="take-val">${starHtml(val)}<span class="take-num">${val}</span></div>`
+          ? `<div class="take-val">${starHtml(val)}<span class="take-num">${fmtAvg(val)}</span></div>`
           : '<div class="take-val muted take-empty">not yet</div>'
       }
       ${sub ? `<div class="muted take-sub">${sub}</div>` : ''}
@@ -1391,9 +1419,9 @@ async function renderAlbum(id) {
     }
   } catch {}
 
-  // The average of a set of numbers, rounded to 2dp (or null if empty).
+  // The average of a set of numbers, on the half-star scale (1dp, or null if empty).
   const meanOf = (nums) =>
-    nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100 : null;
+    nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 10) / 10 : null;
 
   // Your album score vs. the average of the individual tracks you rated.
   const myTrackScores = tracks.map((t) => myMap[t.source_id]).filter(Boolean).map((e) => e.rating);
@@ -1413,7 +1441,7 @@ async function renderAlbum(id) {
 
   viewEl.innerHTML = `
     <div class="album-head">
-      ${cover(album.image_url).replace('class="cover"', 'style="width:240px;height:240px;border-radius:12px;object-fit:cover" class="cover"')}
+      ${cover(album.image_url).replace('class="cover"', 'style="width:240px;height:240px;border-radius:3px;object-fit:cover" class="cover"')}
       <div class="info">
         <div class="badge">album</div>
         <h1>${esc(album.title)}</h1>
@@ -1424,7 +1452,7 @@ async function renderAlbum(id) {
         }${album.release_date ? ` · ${esc(album.release_date)}` : ''}</div>
         ${
           summary.count
-            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${summary.average}</b>
+            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${fmtAvg(summary.average)}</b>
                  <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
             : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
         }
@@ -1454,7 +1482,7 @@ async function renderAlbum(id) {
               <div class="track-row" data-track='${esc(JSON.stringify(t))}'>
                 <div class="num">${i + 1}</div>
                 <div class="tname">${esc(t.title)}</div>
-                ${ca ? `<div class="track-avg" title="${ca.count} community rating${ca.count === 1 ? '' : 's'}">${starHtml(ca.average)}<span class="muted">${ca.average}</span></div>` : ''}
+                ${ca ? `<div class="track-avg" title="${ca.count} community rating${ca.count === 1 ? '' : 's'}">${starHtml(ca.average)}<span class="muted">${fmtAvg(ca.average)}</span></div>` : ''}
                 ${mine ? `<div class="yourrating" title="Your rating">${'★'.repeat(Math.floor(mine.rating))}${mine.rating % 1 ? '½' : ''}</div>` : ''}
                 <button class="btn btn-sm rate-track">${mine ? 'Edit' : 'Rate'}</button>
               </div>`;
@@ -1515,7 +1543,7 @@ async function renderTrack(id) {
 
   viewEl.innerHTML = `
     <div class="album-head">
-      ${cover(track.image_url, '', '♪').replace('class="cover"', 'style="width:240px;height:240px;border-radius:12px;object-fit:cover" class="cover"')}
+      ${cover(track.image_url, '', '♪').replace('class="cover"', 'style="width:240px;height:240px;border-radius:3px;object-fit:cover" class="cover"')}
       <div class="info">
         <div class="badge">track</div>
         <h1>${esc(track.title)}</h1>
@@ -1536,7 +1564,7 @@ async function renderTrack(id) {
         ${track.description ? `<div class="hero-desc">${esc(track.description)}</div>` : ''}
         ${
           summary.count
-            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${summary.average}</b>
+            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${fmtAvg(summary.average)}</b>
                  <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
             : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
         }
@@ -1608,7 +1636,7 @@ async function renderProfile(username) {
     </div>
     <div class="stat-line">
       <span class="stat"><b>${stats.count}</b> ratings</span>
-      <span class="stat"><b>${stats.average ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${fmtAvg(stats.average) ?? '—'}</b> avg score</span>
       <span class="stat"><b>${stats.albums}</b> albums</span>
       <span class="stat"><b>${stats.tracks}</b> tracks</span>
       <span class="stat"><b>${stats.favorites}</b> favorites</span>
@@ -1975,7 +2003,7 @@ async function renderStats() {
         <span class="toprank">${i + 1}</span>
         <span class="topname">${esc(a.artist)}</span>
         <span class="topmeter"><span class="topmeter-fill" style="width:${(a.count / maxArtist) * 100}%"></span></span>
-        <span class="topmeta">${a.count}× · ★${a.average}</span>
+        <span class="topmeta">${a.count}× · ★${fmtAvg(a.average)}</span>
       </li>`
     )
     .join('');
@@ -1989,7 +2017,7 @@ async function renderStats() {
         <span class="toprank">${i + 1}</span>
         <a class="topname topname-link" href="#/log/${encodeURIComponent(t.tag)}">${esc(t.tag)}</a>
         <span class="topmeter"><span class="topmeter-fill" style="width:${(t.count / maxTag) * 100}%"></span></span>
-        <span class="topmeta">${t.count}× · ★${t.average}</span>
+        <span class="topmeta">${t.count}× · ★${fmtAvg(t.average)}</span>
       </li>`
     )
     .join('');
@@ -2018,7 +2046,7 @@ async function renderStats() {
     <div class="section-title">Your stats</div>
     <div class="stat-line">
       <span class="stat"><b>${stats.count}</b> ratings</span>
-      <span class="stat"><b>${stats.average ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${fmtAvg(stats.average) ?? '—'}</b> avg score</span>
       <span class="stat"><b>${stats.albums}</b> albums</span>
       <span class="stat"><b>${stats.tracks}</b> tracks</span>
       <span class="stat"><b>${stats.favorites}</b> favorites</span>
@@ -2256,7 +2284,7 @@ function discoverCard(e) {
   const icon = e.item_type === 'track' ? '♪' : '♫';
   const score =
     e.average != null
-      ? `<div class="row">${starHtml(e.average)} <b>${e.average}</b>
+      ? `<div class="row">${starHtml(e.average)} <b>${fmtAvg(e.average)}</b>
            <span class="muted">· ${e.rating_count} rating${e.rating_count === 1 ? '' : 's'}</span></div>`
       : '';
   return `

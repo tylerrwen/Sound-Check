@@ -13,16 +13,27 @@
   --accent-2: #40bcf4;
   --star: #ffd056;
   --danger: #ff5a5f;
-  --radius: 12px;
-  --radius-lg: 16px;
-  --shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.7);
-  --shadow-hover: 0 22px 46px -24px rgba(0, 0, 0, 0.74);
+  /* Signal-green level meters read against a recessed, near-black gutter — the
+     unlit track of a VU ladder. Segment gaps punch back to this same recess. */
+  --meter-track: #0a0e12;
+  --meter-seg: 9px;   /* lit block width */
+  --meter-gap: 3px;   /* dark gutter between blocks */
+  /* Rack-gear geometry: tight, machined radii — not the soft 12–16px app default. */
+  --radius: 4px;
+  --radius-lg: 7px;
+  /* Restrained elevation — reserved for genuinely floating surfaces (modal, toast,
+     dropdown). In-flow surfaces commit to a hairline edge instead of a halo. */
+  --shadow: 0 8px 24px -14px rgba(0, 0, 0, 0.6);
+  --shadow-lg: 0 18px 40px -22px rgba(0, 0, 0, 0.68);
+  --shadow-hover: 0 10px 22px -16px rgba(0, 0, 0, 0.55);
   --ring: 0 0 0 3px rgba(64, 188, 244, 0.4);
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --font-body: 'Hanken Grotesk', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-brand: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
   --font-display: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  /* Measurement voice: reserved for readouts, meters, counts, catalog/technical
+     labels — never body copy. A real technical mono, not generic monospace. */
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', monospace;
 }
 
 /* ---------- Light theme ---------- */
@@ -41,17 +52,18 @@
   --accent-2: #1a93d4;
   --star: #d99900;
   --danger: #e0353b;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 22px 50px -14px rgba(0, 0, 0, 0.16);
-  --shadow-hover: 0 20px 42px -22px rgba(0, 0, 0, 0.18);
+  --meter-track: #dbe1e7;
+  --shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.14);
+  --shadow-lg: 0 16px 34px -18px rgba(0, 0, 0, 0.16);
+  --shadow-hover: 0 8px 18px -12px rgba(0, 0, 0, 0.12);
   --ring: 0 0 0 3px rgba(26, 147, 212, 0.32);
 }
 :root[data-theme='light'] body {
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
 }
-:root[data-theme='light'] .topbar { background: rgba(255, 255, 255, 0.72); }
-:root[data-theme='light'] .bottom-nav { background: rgba(255, 255, 255, 0.92); }
+:root[data-theme='light'] .topbar { background: var(--bg-elev); }
+:root[data-theme='light'] .bottom-nav { background: var(--bg-elev); }
 :root[data-theme='light'] .search-form input { background: #fff; }
 :root[data-theme='light'] .nav .btn-primary,
 :root[data-theme='light'] .btn-accent { box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.22); }
@@ -123,10 +135,9 @@ input, textarea, select { caret-color: var(--accent); }
   justify-content: space-between;
   gap: 20px;
   padding: 12px 24px;
-  background: rgba(16, 20, 24, 0.72);
-  backdrop-filter: blur(14px) saturate(1.4);
-  -webkit-backdrop-filter: blur(14px) saturate(1.4);
-  border-bottom: 1px solid var(--line-soft);
+  /* Solid, opaque bar with a committed edge — no frosted-glass blur. */
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
 }
 .brand {
   display: inline-flex;
@@ -160,13 +171,13 @@ input, textarea, select { caret-color: var(--accent); }
 /* Autocomplete dropdown */
 .search-suggest {
   position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 150;
-  background: var(--bg-elev); border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius-lg);
   box-shadow: var(--shadow); overflow: hidden; padding: 4px;
 }
 .search-suggest[hidden] { display: none; }
 .suggest-item {
   display: flex; align-items: center; gap: 10px; padding: 7px 8px;
-  border-radius: 8px; cursor: pointer;
+  border-radius: var(--radius); cursor: pointer;
 }
 .suggest-item.active, .suggest-item:hover { background: var(--bg-elev-2); }
 .suggest-img {
@@ -181,7 +192,7 @@ input, textarea, select { caret-color: var(--accent); }
 .search-form input {
   width: 100%;
   padding: 10px 16px 10px 42px;
-  border-radius: 999px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
   background: var(--bg-elev);
   color: var(--text);
@@ -196,7 +207,7 @@ input, textarea, select { caret-color: var(--accent); }
 .nav { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .nav a, .nav button {
   padding: 7px 14px;
-  border-radius: 9px;
+  border-radius: var(--radius);
   border: none;
   background: transparent;
   color: var(--text-dim);
@@ -227,13 +238,23 @@ input, textarea, select { caret-color: var(--accent); }
 /* ---------- Layout ---------- */
 .view { max-width: 1120px; margin: 0 auto; padding: 28px 20px 80px; }
 .section-title {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 1.5px;
-  color: var(--text-faint);
+  letter-spacing: 0.16em;
+  color: var(--text-dim);
   border-bottom: 1px solid var(--line);
-  padding-bottom: 8px;
-  margin: 32px 0 20px;
+  padding-bottom: 9px;
+  margin: 36px 0 20px;
+}
+/* A lit module LED keys every section to the console world. */
+.section-title::before {
+  content: ''; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 1px;
+  background: var(--accent);
 }
 .section-title:first-child { margin-top: 0; }
 .muted { color: var(--text-dim); }
@@ -290,19 +311,46 @@ input, textarea, select { caret-color: var(--accent); }
 .card .meta .row {
   display: flex; align-items: center; justify-content: space-between; margin-top: 6px;
 }
+/* Community rating on an album preview card: stars + score, with the rating count
+   in smaller, quieter text on the line below. */
+.card .meta .card-rating {
+  display: flex; align-items: center; gap: 5px; margin-top: 8px; font-size: 13px;
+}
+.card .meta .card-rating .stars { font-size: 14px; }
+.card .meta .card-rating b {
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  font-weight: 500; font-size: 12.5px; color: var(--text-strong); letter-spacing: -0.02em;
+}
+.card .meta .card-rating-count { margin-top: 2px; font-size: 11px; color: var(--text-faint); }
 .badge {
+  font-family: var(--font-mono);
   font-size: 10px;
   text-transform: uppercase;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.08em;
   color: var(--text-faint);
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 2px;
   padding: 1px 5px;
 }
 
 /* ---------- Stars ---------- */
+/* Every star is the same '★' glyph so its width is identical whether full, half, or
+   empty — the trailing rating count can never be pushed out or clipped. A half is a
+   faint base star with the left 50% of a filled star clipped over it (no exotic
+   half-star glyph that would fall back to a wider font). */
 .stars { color: var(--star); font-size: 14px; letter-spacing: 1px; white-space: nowrap; }
-.stars .empty { color: var(--text-faint); }
+.stars .st { position: relative; display: inline-block; }
+.stars .st.empty, .stars .st.half { color: var(--text-faint); }
+.stars .st.half .fill {
+  position: absolute; left: 0; top: 0; width: 50%; overflow: hidden;
+  color: var(--star); pointer-events: none;
+}
+
+/* ---------- Console meters (stats page) ---------- */
+/* The stats bars read as segmented signal-green VU meters: a recessed --meter-track,
+   a repeating gutter mask that punches the fill into LED blocks, and a "power-on"
+   sweep on load. The rating displays on album/track pages use stars, not meters. */
+@keyframes lvl-sweep { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
 /* ---------- Artist header ---------- */
 .artist-hero {
@@ -314,12 +362,13 @@ input, textarea, select { caret-color: var(--accent); }
   border-radius: var(--radius-lg);
   background: var(--bg-elev-2);
   border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
   overflow: hidden;
   margin-bottom: 8px;
 }
 .artist-hero img {
-  width: 132px; height: 132px; border-radius: 14px; object-fit: cover;
-  box-shadow: var(--shadow-lg);
+  width: 132px; height: 132px; border-radius: 3px; object-fit: cover;
+  border: 1px solid var(--line);
 }
 .artist-hero h1 { margin: 0 0 6px; font-size: 32px; }
 .artist-hero .bio {
@@ -329,7 +378,7 @@ input, textarea, select { caret-color: var(--accent); }
 
 /* ---------- Album detail ---------- */
 .album-head { display: flex; gap: 28px; margin-bottom: 28px; flex-wrap: wrap; }
-.album-head img { width: 240px; height: 240px; border-radius: 14px; object-fit: cover; box-shadow: var(--shadow-lg); }
+.album-head img { width: 240px; height: 240px; border-radius: 3px; object-fit: cover; border: 1px solid var(--line); }
 .album-head .info { flex: 1; min-width: 240px; }
 .album-head h1 { margin: 4px 0 6px; font-size: 30px; }
 .album-head .by { font-size: 16px; color: var(--text-dim); }
@@ -365,7 +414,7 @@ input, textarea, select { caret-color: var(--accent); }
 
 /* ---------- Buttons ---------- */
 .btn {
-  padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line);
+  padding: 9px 18px; border-radius: var(--radius); border: 1px solid var(--line);
   background: var(--bg-elev); color: var(--text); font-weight: 600; font-size: 14px;
   transition: border-color 0.16s var(--ease), background 0.16s var(--ease), transform 0.08s var(--ease);
 }
@@ -381,7 +430,7 @@ input, textarea, select { caret-color: var(--accent); }
 .btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
 /* ---------- Landing (logged-out home) ---------- */
-.btn-lg { padding: 13px 26px; font-size: 15px; border-radius: 11px; }
+.btn-lg { padding: 13px 26px; font-size: 15px; border-radius: var(--radius-lg); }
 
 .landing-hero {
   position: relative;
@@ -390,13 +439,18 @@ input, textarea, select { caret-color: var(--accent); }
   border-radius: var(--radius-lg);
   background: var(--bg-elev-2);
   border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
   overflow: hidden;
 }
 .lh-title { font-size: clamp(32px, 6.4vw, 56px); line-height: 1.05; letter-spacing: -0.02em; margin: 0 auto 18px; max-width: 720px; }
 .grad { color: var(--accent); }
 .lh-sub { color: var(--text-dim); font-size: 17px; max-width: 620px; margin: 0 auto 30px; line-height: 1.55; }
 .lh-cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-.lh-note { margin-top: 22px; font-size: 12.5px; }
+/* A technical spec line, set in the measurement voice — reads like a device rating plate. */
+.lh-note {
+  margin-top: 22px; font-family: var(--font-mono);
+  font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint);
+}
 
 /* An editorial index of what the product does — hairline rules, not a wall of same-size cards. */
 .feature-list {
@@ -409,9 +463,10 @@ input, textarea, select { caret-color: var(--accent); }
   border-top: 1px solid var(--line);
 }
 /* A short accent tick keys each entry to the brand without a card around it. */
+/* A lit channel LED keys each entry to the console world — square, not a soft dot. */
 .feature-row::before {
   content: ''; position: absolute; left: 0; top: 24px;
-  width: 6px; height: 6px; border-radius: 999px; background: var(--accent);
+  width: 7px; height: 7px; border-radius: 1px; background: var(--accent);
 }
 .feature-t { font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
   font-weight: 700; font-size: 17px; color: var(--text-strong); margin: 0 0 5px; }
@@ -424,6 +479,7 @@ input, textarea, select { caret-color: var(--accent); }
   text-align: center; margin-top: 42px; padding: 46px 24px; border-radius: var(--radius-lg);
   background: var(--bg-elev);
   border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
 }
 .cta-band h2 { margin: 0 0 8px; font-size: 26px; }
 .cta-band p { color: var(--text-dim); margin: 0 0 22px; }
@@ -440,9 +496,9 @@ input, textarea, select { caret-color: var(--accent); }
   border-right: 1px solid var(--line); }
 .stat-line .stat:last-child { border-right: 0; padding-right: 0; }
 .stat-line .stat b {
-  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
-  font-size: 17px; font-weight: 700; color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  font-size: 17px; font-weight: 600; color: var(--text-strong);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
 }
 
 /* Link from the profile summary through to the full stats page. */
@@ -516,29 +572,39 @@ input, textarea, select { caret-color: var(--accent); }
 }
 .stats-panel {
   background: var(--bg-elev); border: 1px solid var(--line);
-  border-radius: var(--radius-lg); padding: 6px 20px 20px;
+  border-radius: var(--radius-lg); padding: 16px 20px 20px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
 }
-.stats-panel .disc-head { margin: 16px 0 14px; font-size: 15px; }
+.stats-panel .disc-head {
+  margin: 0 0 16px; font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.12em; color: var(--text-dim);
+}
 
 /* Rating-distribution histogram */
 .hist { display: flex; flex-direction: column; gap: 7px; }
 .hist-row { display: flex; align-items: center; gap: 12px; }
 .hist-label {
-  flex: 0 0 42px; text-align: right; font-size: 13px; color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
+  flex: 0 0 44px; text-align: right; font-family: var(--font-mono); font-size: 12px;
+  color: var(--text-dim); font-variant-numeric: tabular-nums;
 }
 .hist-star { color: var(--accent); margin-left: 1px; }
 .hist-track {
-  flex: 1 1 auto; height: 14px; background: var(--bg-elev-2);
-  border-radius: 999px; overflow: hidden;
+  position: relative;
+  flex: 1 1 auto; height: 14px; background: var(--meter-track);
+  border: 1px solid var(--line); border-radius: 2px; overflow: hidden;
 }
 .hist-bar {
   display: block; height: 100%; min-width: 2px;
-  background: var(--accent);
-  border-radius: 999px; transition: width 0.5s ease;
+  background: var(--accent); border-radius: 0;
+  transform-origin: left center; animation: lvl-sweep 0.62s var(--ease) both;
+}
+.hist-track::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-image: repeating-linear-gradient(90deg, transparent 0 var(--meter-seg),
+    var(--meter-track) var(--meter-seg) calc(var(--meter-seg) + var(--meter-gap)));
 }
 .hist-count {
-  flex: 0 0 30px; font-size: 13px; color: var(--text-dim);
+  flex: 0 0 32px; font-family: var(--font-mono); font-size: 12px; color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
 
@@ -546,7 +612,7 @@ input, textarea, select { caret-color: var(--accent); }
 .toplist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
 .toprow { display: flex; align-items: center; gap: 11px; }
 .toprank {
-  flex: 0 0 20px; text-align: center; font-size: 13px; font-weight: 700;
+  flex: 0 0 22px; text-align: center; font-family: var(--font-mono); font-size: 12px; font-weight: 600;
   color: var(--text-faint); font-variant-numeric: tabular-nums;
 }
 .topname {
@@ -554,15 +620,22 @@ input, textarea, select { caret-color: var(--accent); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .topmeter {
-  flex: 1 1 auto; height: 10px; background: var(--bg-elev-2);
-  border-radius: 999px; overflow: hidden;
+  position: relative;
+  flex: 1 1 auto; height: 11px; background: var(--meter-track);
+  border: 1px solid var(--line); border-radius: 2px; overflow: hidden;
 }
 .topmeter-fill {
   display: block; height: 100%; min-width: 2px; background: var(--accent);
-  border-radius: 999px; transition: width 0.5s ease;
+  border-radius: 0;
+  transform-origin: left center; animation: lvl-sweep 0.62s var(--ease) both;
+}
+.topmeter::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-image: repeating-linear-gradient(90deg, transparent 0 var(--meter-seg),
+    var(--meter-track) var(--meter-seg) calc(var(--meter-seg) + var(--meter-gap)));
 }
 .topmeta {
-  flex: 0 0 auto; font-size: 12px; color: var(--text-dim);
+  flex: 0 0 auto; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-dim);
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 
@@ -573,16 +646,27 @@ input, textarea, select { caret-color: var(--accent); }
   gap: 5px; height: 100%; justify-content: flex-end;
 }
 .month-count {
-  font-size: 11px; color: var(--text-dim); height: 14px;
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); height: 14px;
   font-variant-numeric: tabular-nums;
 }
-.month-bar-wrap { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; }
+.month-bar-wrap {
+  position: relative;
+  flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end;
+  background: var(--meter-track); border: 1px solid var(--line);
+  border-radius: 2px; overflow: hidden;
+}
 .month-bar {
   width: 100%; min-height: 0;
-  background: var(--accent);
-  border-radius: 5px 5px 0 0; transition: height 0.5s ease;
+  background: var(--accent); border-radius: 0;
+  transform-origin: bottom center; animation: lvl-rise 0.62s var(--ease) both;
 }
-.month-label { font-size: 11px; color: var(--text-faint); }
+.month-bar-wrap::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-image: repeating-linear-gradient(0deg, transparent 0 var(--meter-seg),
+    var(--meter-track) var(--meter-seg) calc(var(--meter-seg) + var(--meter-gap)));
+}
+@keyframes lvl-rise { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.month-label { font-family: var(--font-mono); font-size: 11px; color: var(--text-faint); }
 
 /* Mobile layout is gated on a touch device (coarse pointer + no hover), not just a
    narrow viewport — so a resized or zoomed *desktop* window keeps the desktop UI,
@@ -696,9 +780,15 @@ input, textarea, select { caret-color: var(--accent); }
 .starpick { display: inline-flex; gap: 4px; font-size: 34px; color: var(--text-faint);
   user-select: none; width: max-content; border-radius: 8px; outline: none; }
 .starpick:focus-visible { outline: 2px solid var(--star); outline-offset: 6px; }
-.starpick span { cursor: pointer; line-height: 1; transition: transform 0.1s var(--ease), color 0.1s var(--ease); }
+.starpick span { position: relative; cursor: pointer; line-height: 1; transition: transform 0.1s var(--ease), color 0.1s var(--ease); }
 .starpick span:hover { transform: scale(1.18); }
 .starpick span.on { color: var(--star); }
+/* Half selection: left 50% of a filled star clipped over the faint base — same
+   fixed-width technique as the read-only stars, so the row never shifts. */
+.starpick span.half .pf {
+  position: absolute; left: 0; top: 0; width: 50%; overflow: hidden;
+  color: var(--star); pointer-events: none; font-style: normal;
+}
 .rate-label { font-size: 13px; color: var(--text-dim); margin: 4px 0 14px; height: 16px; }
 
 .check-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 14px; font-size: 14px; color: var(--text-dim); }
@@ -941,27 +1031,34 @@ input, textarea, select { caret-color: var(--accent); }
   background: var(--bg-elev);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  /* A hairline light catches the top edge — a machined console face, not a card. */
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
 }
 .take-kicker {
-  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
-  font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  font-family: var(--font-mono);
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
   color: var(--accent);
 }
-.take-cols { display: flex; align-items: center; gap: 22px; margin-top: 10px; flex-wrap: wrap; }
-.take-col { min-width: 120px; }
-.take-label { font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
-.take-val { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.take-cols { display: flex; align-items: center; gap: 22px; margin-top: 12px; flex-wrap: wrap; }
+.take-col { min-width: 150px; }
+.take-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.12em;
+}
+.take-val { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .take-val .stars { font-size: 20px; }
 .take-num {
-  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
-  font-size: 24px; font-weight: 800; color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: 22px; font-weight: 600; color: var(--text-strong);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
 }
 .take-empty { font-size: 15px; font-weight: 600; }
 .take-sub { font-size: 12px; margin-top: 3px; }
 .take-vs {
-  font-family: 'Sora', 'Hanken Grotesk', system-ui, sans-serif;
-  font-size: 13px; font-weight: 700; color: var(--text-faint);
-  padding: 0 2px 14px; align-self: flex-end;
+  font-family: var(--font-mono);
+  font-size: 11px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--text-faint);
+  padding: 0 2px 16px; align-self: flex-end;
 }
 .take-delta {
   margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft);
@@ -1062,10 +1159,8 @@ input, textarea, select { caret-color: var(--accent); }
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
     display: flex; justify-content: space-around; align-items: stretch;
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-    background: rgba(16, 20, 24, 0.94);
-    backdrop-filter: blur(16px) saturate(1.4);
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
-    border-top: 1px solid var(--line-soft);
+    background: var(--bg);
+    border-top: 1px solid var(--line);
   }
   .bottom-nav .nav-link {
     flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: 3px;
