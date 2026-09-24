@@ -108,6 +108,9 @@ export function normalizeTrack(t, album) {
     image_url: album?.cover_medium || t.album?.cover_medium || null,
     release_date: album?.release_date || null,
     duration_ms: t.duration ? Number(t.duration) * 1000 : null,
+    // Deezer ships a free 30-second MP3 preview on every track; surface it so the
+    // client can offer inline playback. Null for the rare track without one.
+    preview: t.preview || null,
     explicit: !!t.explicit_lyrics,
     genre: null,
     description,

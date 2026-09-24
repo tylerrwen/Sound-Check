@@ -192,6 +192,185 @@ const ICON_COMPASS =
   `<svg class="nav-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="m15.4 8.6-1.7 4.5-4.5 1.7 1.7-4.5z"/></svg>`;
 const ICON_USER =
   `<svg class="nav-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M5.5 19.4a6.5 6.5 0 0 1 13 0"/></svg>`;
+const ICON_PLAY =
+  `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.79-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z"/></svg>`;
+const ICON_PAUSE =
+  `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>`;
+const ICON_VOL =
+  `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="sc-vol-wave" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></svg>`;
+const ICON_CLOSE =
+  `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
+
+// A preview button's inner markup: the play/pause icons live side by side and
+// CSS shows whichever fits the state, so toggling never destroys sibling content
+// (like a track number). `lead` is optional markup shown before the icons.
+function previewBtnInner(lead = '') {
+  return `${lead}<span class="sc-play-ic">${ICON_PLAY}</span><span class="sc-pause-ic">${ICON_PAUSE}</span>`;
+}
+
+// ---------- Audio previews (Deezer 30s clips) ----------
+// One shared <audio> element plus a docked mini-player (play/pause, elapsed and
+// total time, a seekable progress bar, and a volume slider). Any element with a
+// `data-preview` URL is a trigger; clicking it plays that clip and reveals the
+// bar. Trigger buttons and the bar mirror playing state via a `.playing` class.
+const preview = (() => {
+  let audio = null;
+  let currentBtn = null; // the trigger that started the current clip
+  let bar = null;        // the docked mini-player element
+  let els = {};          // cached bar controls
+
+  const savedVol = parseFloat(localStorage.getItem('sc_volume'));
+  let volume = Number.isFinite(savedVol) ? Math.min(1, Math.max(0, savedVol)) : 0.8;
+
+  const fmtTime = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+
+  function buildBar() {
+    bar = document.createElement('div');
+    bar.className = 'sc-player';
+    bar.hidden = true;
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Preview player');
+    bar.innerHTML = `
+      <button class="sc-player-toggle" type="button" aria-label="Play">
+        <span class="sc-play-ic">${ICON_PLAY}</span><span class="sc-pause-ic">${ICON_PAUSE}</span>
+      </button>
+      <div class="sc-player-meta">
+        <div class="sc-player-title"></div>
+        <div class="sc-player-artist"></div>
+      </div>
+      <div class="sc-player-scrub">
+        <span class="sc-player-cur">0:00</span>
+        <input class="sc-player-seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Seek within preview" />
+        <span class="sc-player-dur">0:00</span>
+      </div>
+      <div class="sc-player-vol">
+        <button class="sc-player-mute" type="button" aria-label="Mute">${ICON_VOL}</button>
+        <input class="sc-player-volume" type="range" min="0" max="1" value="${volume}" step="0.01" aria-label="Volume" />
+      </div>
+      <button class="sc-player-close" type="button" aria-label="Close player">${ICON_CLOSE}</button>`;
+    document.body.appendChild(bar);
+    els = {
+      toggle: bar.querySelector('.sc-player-toggle'),
+      title: bar.querySelector('.sc-player-title'),
+      artist: bar.querySelector('.sc-player-artist'),
+      cur: bar.querySelector('.sc-player-cur'),
+      dur: bar.querySelector('.sc-player-dur'),
+      seek: bar.querySelector('.sc-player-seek'),
+      mute: bar.querySelector('.sc-player-mute'),
+      volume: bar.querySelector('.sc-player-volume'),
+      close: bar.querySelector('.sc-player-close'),
+    };
+    els.toggle.addEventListener('click', () => (audio && !audio.paused ? audio.pause() : resume()));
+    els.close.addEventListener('click', stop);
+    els.mute.addEventListener('click', () => setVolume(volume === 0 ? 0.8 : 0));
+    els.seek.addEventListener('input', () => {
+      if (audio && audio.duration) audio.currentTime = (els.seek.value / 100) * audio.duration;
+    });
+    els.volume.addEventListener('input', () => setVolume(parseFloat(els.volume.value)));
+    setVolume(volume);
+  }
+
+  function setVolume(v) {
+    volume = Math.min(1, Math.max(0, v));
+    if (audio) audio.volume = volume;
+    if (els.volume) els.volume.value = volume;
+    if (bar) bar.classList.toggle('muted', volume === 0);
+    localStorage.setItem('sc_volume', String(volume));
+  }
+
+  function reflect() {
+    const playing = !!(audio && !audio.paused);
+    if (currentBtn) currentBtn.classList.toggle('playing', playing);
+    if (bar) {
+      bar.classList.toggle('playing', playing);
+      els.toggle.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    }
+  }
+
+  function onTime() {
+    if (!els.seek) return;
+    const d = audio.duration || 0;
+    els.cur.textContent = fmtTime(audio.currentTime);
+    els.seek.value = d ? (audio.currentTime / d) * 100 : 0;
+    els.seek.style.setProperty('--pct', `${els.seek.value}%`);
+  }
+
+  function ensureAudio() {
+    if (audio) return;
+    audio = new Audio();
+    audio.volume = volume;
+    audio.addEventListener('timeupdate', onTime);
+    audio.addEventListener('loadedmetadata', () => (els.dur.textContent = fmtTime(audio.duration)));
+    audio.addEventListener('play', reflect);
+    audio.addEventListener('pause', reflect);
+    audio.addEventListener('ended', stop);
+    audio.addEventListener('error', stop);
+  }
+
+  function resume() {
+    if (audio) audio.play().catch(stop);
+  }
+
+  function stop() {
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    if (currentBtn) {
+      currentBtn.classList.remove('playing');
+      currentBtn.setAttribute('aria-label', currentBtn.dataset.playLabel || 'Play preview');
+      currentBtn = null;
+    }
+    if (bar) {
+      bar.hidden = true;
+      bar.classList.remove('playing');
+    }
+  }
+
+  function play(btn) {
+    const url = btn.dataset.preview;
+    if (!url) return;
+    if (!bar) buildBar();
+
+    // Clicking the trigger that's already loaded toggles play/pause in place.
+    if (currentBtn === btn && audio) {
+      audio.paused ? resume() : audio.pause();
+      return;
+    }
+    // Switching clips: clear the old trigger's state first.
+    if (currentBtn && currentBtn !== btn) {
+      currentBtn.classList.remove('playing');
+      currentBtn.setAttribute('aria-label', currentBtn.dataset.playLabel || 'Play preview');
+    }
+    ensureAudio();
+    currentBtn = btn;
+    audio.src = url;
+    els.title.textContent = btn.dataset.title || 'Preview';
+    els.artist.textContent = btn.dataset.artist || '';
+    els.cur.textContent = '0:00';
+    els.dur.textContent = '0:00';
+    els.seek.value = 0;
+    els.seek.style.setProperty('--pct', '0%');
+    bar.hidden = false;
+    resume();
+  }
+
+  // Delegated in the CAPTURE phase: any element with [data-preview] becomes a
+  // play/pause toggle. Capture runs before the row's own bubble-phase onclick,
+  // so stopping propagation here keeps a preview click from also navigating.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-preview]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    play(btn);
+  }, true);
+
+  return { stop };
+})();
 
 // ---------- Modal accessibility ----------
 // Turn whatever is currently in #modal-root into an accessible dialog: give it
@@ -1480,7 +1659,11 @@ async function renderAlbum(id) {
               const ca = trackAvgs[t.source_id];
               return `
               <div class="track-row" data-track='${esc(JSON.stringify(t))}'>
-                <div class="num">${i + 1}</div>
+                ${
+                  t.preview
+                    ? `<button class="sc-preview-btn" data-preview="${esc(t.preview)}" data-title="${esc(t.title)}" data-artist="${esc(album.artist)}" data-play-label="Play preview of ${esc(t.title)}" aria-label="Play preview of ${esc(t.title)}" title="Play 30-second preview">${previewBtnInner(`<span class="num">${i + 1}</span>`)}</button>`
+                    : `<div class="num">${i + 1}</div>`
+                }
                 <div class="tname">${esc(t.title)}</div>
                 ${ca ? `<div class="track-avg" title="${ca.count} community rating${ca.count === 1 ? '' : 's'}">${starHtml(ca.average)}<span class="muted">${fmtAvg(ca.average)}</span></div>` : ''}
                 ${mine ? `<div class="yourrating" title="Your rating">${'★'.repeat(Math.floor(mine.rating))}${mine.rating % 1 ? '½' : ''}</div>` : ''}
@@ -1572,6 +1755,11 @@ async function renderTrack(id) {
           <button class="btn btn-accent" id="rate-track-btn">
             ${mine ? `Your rating: ${mine.rating}★ — Edit` : 'Rate this track'}
           </button>
+          ${
+            track.preview
+              ? `<button class="btn sc-preview-inline" data-preview="${esc(track.preview)}" data-title="${esc(track.title)}" data-artist="${esc(track.artist)}" data-play-label="Play preview" aria-label="Play preview" title="Play 30-second preview">${previewBtnInner()}<span class="sc-preview-label">Preview</span></button>`
+              : ''
+          }
           <button class="btn" id="add-track-list">≡ Add to list</button>
           ${track.album_id ? `<a class="btn" href="#/album/${esc(track.album_id)}">View album</a>` : ''}
         </div>
@@ -2889,6 +3077,7 @@ function wireCards() {
 async function route() {
   const hash = location.hash || '#/feed';
   const [, path, arg, sub] = hash.split('/');
+  preview.stop(); // don't let a preview keep playing after the view changes
   highlightNav();
   try {
     if (path === 'feed' || !path) return renderFeed(arg);

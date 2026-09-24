@@ -32,6 +32,11 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   so you can see when the songs outshine (or trail) the record as a whole.
 - **Album & track pages** — each album and each song has its own page showing the average user
   rating and a "Community reviews" list of everyone's ratings, review text, and likes/comments.
+- **30-second previews** — tap the play control on any track (in an album's track list or on a
+  track's page) to hear Deezer's free 30-second clip. A docked mini-player gives you play/pause,
+  the elapsed and total time, a seekable progress bar, and a volume slider (your level is
+  remembered). One clip plays at a time and playback stops when you navigate away — no account or
+  API key required.
 - **Lists** — build named collections like _"Top 10 Albums,"_ _"Best of 2026,"_ or
   _"Albums I Need to Hear."_ Add albums or songs from anywhere (no rating required), reorder ranked
   lists, and share them from your profile.

@@ -412,6 +412,120 @@ input, textarea, select { caret-color: var(--accent); }
 }
 .track-row .track-avg .stars { font-size: 12px; }
 
+/* ---------- Audio preview (Deezer 30s clips) ---------- */
+/* Track-row toggle: shows the track number at rest, a play icon on row hover,
+   and a pause icon while playing — swapping via CSS so nothing is destroyed. */
+.sc-preview-btn {
+  all: unset;
+  box-sizing: border-box;
+  width: 22px; height: 22px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px; cursor: pointer;
+  color: var(--text-faint);
+  transition: color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.sc-preview-btn .num { width: auto; font-size: 13px; }
+.sc-preview-btn .sc-play-ic,
+.sc-preview-btn .sc-pause-ic { display: none; line-height: 0; }
+/* On row hover (or keyboard focus), reveal the play icon in place of the number. */
+.track-row:hover .sc-preview-btn:not(.playing) .num,
+.sc-preview-btn:focus-visible:not(.playing) .num { display: none; }
+.track-row:hover .sc-preview-btn:not(.playing) .sc-play-ic,
+.sc-preview-btn:focus-visible:not(.playing) .sc-play-ic { display: inline-flex; }
+.sc-preview-btn:hover,
+.sc-preview-btn:focus-visible { color: var(--accent); background: var(--bg-elev); }
+/* Playing: pin the pause icon regardless of hover. */
+.sc-preview-btn.playing { color: var(--accent); }
+.sc-preview-btn.playing .num { display: none; }
+.sc-preview-btn.playing .sc-pause-ic { display: inline-flex; }
+
+/* Inline preview button on the track page (looks like a regular .btn). */
+.sc-preview-inline { display: inline-flex; align-items: center; gap: 7px; }
+.sc-preview-inline .sc-play-ic,
+.sc-preview-inline .sc-pause-ic { display: none; line-height: 0; }
+.sc-preview-inline:not(.playing) .sc-play-ic { display: inline-flex; }
+.sc-preview-inline.playing { color: var(--accent); border-color: var(--accent); }
+.sc-preview-inline.playing .sc-pause-ic { display: inline-flex; }
+
+/* ---------- Docked mini-player ---------- */
+.sc-player[hidden] { display: none; }
+.sc-player {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 70;
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 18px calc(10px + env(safe-area-inset-bottom));
+  background: var(--bg-elev); border-top: 1px solid var(--line);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.22);
+}
+/* Round play/pause control. */
+.sc-player-toggle {
+  flex: none; width: 40px; height: 40px; border-radius: 50%;
+  border: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: #04140a;
+  transition: transform 0.12s var(--ease), filter 0.12s var(--ease);
+}
+.sc-player-toggle:hover { filter: brightness(1.08); }
+.sc-player-toggle:active { transform: scale(0.94); }
+.sc-player-toggle .sc-play-ic,
+.sc-player-toggle .sc-pause-ic { display: none; line-height: 0; }
+.sc-player:not(.playing) .sc-player-toggle .sc-play-ic { display: inline-flex; }
+.sc-player.playing .sc-player-toggle .sc-pause-ic { display: inline-flex; }
+
+.sc-player-meta { flex: 0 1 200px; min-width: 0; }
+.sc-player-title {
+  font-weight: 600; font-size: 14px; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sc-player-artist {
+  font-size: 12px; color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Progress: elapsed · seek bar · total. */
+.sc-player-scrub { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sc-player-cur, .sc-player-dur {
+  flex: none; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-dim);
+}
+.sc-player-vol { flex: none; display: flex; align-items: center; gap: 8px; }
+.sc-player-mute {
+  border: none; background: none; padding: 0; cursor: pointer; color: var(--text-dim);
+  display: inline-flex; line-height: 0;
+}
+.sc-player-mute:hover { color: var(--text); }
+.sc-player.muted .sc-vol-wave { opacity: 0.25; }
+.sc-player-close {
+  flex: none; border: none; background: none; padding: 4px; cursor: pointer;
+  color: var(--text-faint); display: inline-flex; line-height: 0; border-radius: 5px;
+}
+.sc-player-close:hover { color: var(--text); background: var(--bg); }
+
+/* Range inputs (seek + volume) — flat track, accent thumb. */
+.sc-player-seek, .sc-player-volume {
+  -webkit-appearance: none; appearance: none;
+  height: 4px; border-radius: 2px; cursor: pointer; background: var(--line);
+}
+.sc-player-seek { flex: 1 1 auto; min-width: 60px;
+  background: linear-gradient(to right, var(--accent) var(--pct, 0%), var(--line) var(--pct, 0%)); }
+.sc-player-volume { flex: none; width: 84px; }
+.sc-player-seek::-webkit-slider-thumb, .sc-player-volume::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--accent); border: none;
+}
+.sc-player-seek::-moz-range-thumb, .sc-player-volume::-moz-range-thumb {
+  width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: none;
+}
+.sc-player-seek:focus-visible, .sc-player-volume:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 3px;
+}
+/* On phones: sit above the bottom tab bar and drop the volume slider for space. */
+@media (max-width: 640px) and (pointer: coarse) and (hover: none) {
+  .sc-player {
+    bottom: calc(54px + env(safe-area-inset-bottom));
+    gap: 10px; padding: 9px 12px;
+  }
+  .sc-player-vol { display: none; }
+  .sc-player-meta { flex-basis: 120px; }
+}
+
 /* ---------- Buttons ---------- */
 .btn {
   padding: 9px 18px; border-radius: var(--radius); border: 1px solid var(--line);

@@ -103,6 +103,8 @@ export function securityHeaders(publicDir) {
     // Album art comes from several third-party CDNs (Deezer, TheAudioDB, Google
     // avatars); allow https images generally, plus data: URLs for previews.
     `img-src 'self' data: https:`,
+    // 30-second track previews stream from Deezer's preview CDN.
+    `media-src 'self' https://*.dzcdn.net`,
     `font-src 'self' https://fonts.gstatic.com`,
     // Inline style *attributes* are used throughout the SPA markup, so styles
     // need 'unsafe-inline'; scripts do not.
