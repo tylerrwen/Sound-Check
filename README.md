@@ -21,8 +21,8 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
 - **Account security** — a settings page to change your password and audit active sessions:
   see the device, IP, and last-seen time for each, revoke any one, or sign out every other
   device. Changing your password signs all other devices out.
-- **Real catalog search** — find artists (with live as-you-type suggestions), drill into their
-  discography, open an album to see its tracks.
+- **Real catalog search** — find artists and albums (with live as-you-type suggestions), drill into an
+  artist's discography, filter it by albums, EPs or singles, and open an album to see its tracks.
 - **Rate & review** — fader ratings in half steps, written reviews, favorites, a "date listened", and
   free-form **tags** (genres or moods). One rating per item; re-rating updates it in place.
 - **Searchable log** — a dedicated view of your own ratings with full-text search (title, artist,
@@ -108,7 +108,7 @@ sound-check-web/
 │  ├─ auth.js      register / login / sessions / verify / reset  (JWT + bcrypt)
 │  ├─ security.js  cookies, CSRF, and hardening headers (CSP, HSTS, …)
 │  ├─ deezer.js    Deezer API client + shape normalizers (one internal vocabulary)
-│  ├─ music.js     catalog search: artists → full discography → tracks
+│  ├─ music.js     catalog search: artists and albums → full discography → tracks
 │  ├─ entries.js   ratings CRUD, batch averages, feed, and public profiles
 │  ├─ social.js    follows, likes, comments, and notifications
 │  ├─ lists.js     user-curated lists (create / edit / reorder / share)
@@ -145,7 +145,7 @@ sound-check-web/
 | GET    | `/api/auth/sessions`          | ✓    | List your active sessions        |
 | DELETE | `/api/auth/sessions/:id`      | ✓    | Revoke one of your sessions      |
 | POST   | `/api/auth/logout-others`     | ✓    | Sign out every other device      |
-| GET    | `/api/search?q=`              | –    | Search artists                   |
+| GET    | `/api/search?q=`              | –    | Search artists and albums        |
 | GET    | `/api/artists/:id/albums`     | –    | An artist's discography          |
 | GET    | `/api/albums/:id`             | –    | Album details + track listing    |
 | GET    | `/api/tracks/:id`             | –    | Track details + album/artist context |

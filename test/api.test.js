@@ -25,6 +25,9 @@ function fakeDeezer(path) {
     const limit = Number(/limit=(\d+)/.exec(path)[1]);
     return Response.json({ data: Array.from({ length: limit }, (_, i) => ({ id: 90000 + i })) });
   }
+  if (path.startsWith('/search/album')) {
+    return Response.json({ data: [{ id: 5, title: 'Discovery', record_type: 'album', artist: { id: 27, name: 'Daft Punk' } }] });
+  }
   if (path.startsWith('/search/artist')) return Response.json({ data: [{ id: 1, name: 'Seed' }] });
   if (path.includes('/related')) return Response.json({ data: [{ id: 2, name: 'Neighbour' }] });
   if (path.startsWith('/artist/2/albums')) return Response.json({ data: [{ id: 95000, title: 'Try This' }] });
@@ -1353,4 +1356,15 @@ test('recommendations recover once the catalog is back', async () => {
   }
   const up = await req('GET', '/api/recommendations', { token: u.token });
   assert.deepEqual(up.body.items.map((i) => i.title), ['Try This']);
+});
+
+test('search finds albums as well as artists', async () => {
+  const { status, body } = await req('GET', '/api/search?q=discovery%20daft%20punk');
+  assert.equal(status, 200);
+  assert.deepEqual(body.artists.map((a) => a.name), ['Seed']);
+  assert.deepEqual(
+    body.albums.map((a) => [a.source_id, a.title, a.artist, a.record_type]),
+    [['album:5', 'Discovery', 'Daft Punk', 'album']]
+  );
+  assert.deepEqual((await req('GET', '/api/search?q=')).body, { artists: [], albums: [] });
 });

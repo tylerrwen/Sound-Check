@@ -1555,33 +1555,61 @@ async function renderSearch(q) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
   }
-  const artists = data.artists || [];
-  if (!artists.length) {
-    viewEl.innerHTML = `<div class="center-note">No artists found for “${esc(q)}”.</div>`;
+  const { artists = [], albums = [] } = data;
+  if (!artists.length && !albums.length) {
+    viewEl.innerHTML = `<div class="center-note">Nothing found for “${esc(q)}”.</div>`;
     return;
   }
-  viewEl.innerHTML = `
-    <h2 class="section-title">Artists matching “${esc(q)}”</h2>
-    <div class="grid">
-      ${artists
-        .map(
-          (a) => `
-        <div class="card" data-artist="${esc(a.id)}">
-          ${cover(a.image_url, '', ICON_MIC)}
-          <div class="meta">
-            <div class="title">${esc(a.name)}</div>
-            <div class="sub">${a.nb_album != null ? `${a.nb_album} album${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
-          </div>
-        </div>`
-        )
-        .join('')}
+
+  const FEW = 6; // one row of artists, so the albums stay in sight
+  const artistCard = (a) => `
+    <div class="card" data-artist="${esc(a.id)}">
+      ${cover(a.image_url, '', ICON_MIC)}
+      <div class="meta">
+        <a class="title" href="#/artist/${esc(a.id)}">${esc(a.name)}</a>
+        <div class="sub">${a.nb_album != null ? `${a.nb_album} release${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
+      </div>
     </div>`;
-  viewEl.querySelectorAll('[data-artist]').forEach((el) => {
-    el.onclick = () => (location.hash = `#/artist/${el.dataset.artist}`);
-  });
+  viewEl.innerHTML = `
+    <h1 class="page-title">Results for “${esc(q)}”</h1>
+    ${
+      artists.length
+        ? `<div class="section-head">
+             <h2 class="section-title">Artists</h2>
+             ${artists.length > FEW ? `<button class="more" id="all-artists">Show all ${artists.length}</button>` : ''}
+           </div>
+           <div class="grid" id="artist-grid">${artists.slice(0, FEW).map(artistCard).join('')}</div>`
+        : ''
+    }
+    ${
+      albums.length
+        ? `<h2 class="section-title">Albums, EPs and singles</h2>
+           <div class="grid">${albums.map((a) => albumCard(a, null, a.artist)).join('')}</div>`
+        : ''
+    }`;
+  const wireArtists = () =>
+    viewEl.querySelectorAll('[data-artist]').forEach((el) => {
+      el.onclick = () => (location.hash = `#/artist/${el.dataset.artist}`);
+    });
+  const all = document.getElementById('all-artists');
+  if (all) {
+    all.onclick = () => {
+      document.getElementById('artist-grid').innerHTML = artists.map(artistCard).join('');
+      all.remove();
+      wireArtists();
+    };
+  }
+  wireArtists();
+  wireCards();
 }
 
-async function renderArtist(id) {
+// What to call a release. Deezer also marks compilations; the artist page files
+// those, and any type it adds later, under Albums.
+const RELEASE_LABELS = { album: 'Album', ep: 'EP', single: 'Single', compile: 'Compilation' };
+const releaseLabel = (a) => RELEASE_LABELS[a.record_type] || 'Album';
+const releaseGroup = (a) => (a.record_type === 'ep' || a.record_type === 'single' ? a.record_type : 'album');
+
+async function renderArtist(id, type = '') {
   loading();
   const { artist, albums } = await viewApi(`/artists/${encodeURIComponent(id)}/albums`);
   const name = artist?.name || albums[0]?.artist || 'Artist';
@@ -1608,26 +1636,59 @@ async function renderArtist(id) {
         ${artist?.description ? `<div class="hero-desc">${esc(artist.description)}</div>` : ''}
       </div>
     </div>
-    <h2 class="section-title">Discography</h2>
-    ${
-      albums.length
-        ? `<div class="grid">${albums.map((a) => albumCard(a, avgs[a.source_id])).join('')}</div>`
-        : `<div class="center-note">No albums found for this artist.</div>`
-    }`;
-  wireCards();
+    <div class="section-head">
+      <h2 class="section-title">Discography</h2>
+      <div class="tabs release-tabs" id="release-tabs"></div>
+    </div>
+    <div id="releases"></div>`;
+
+  // Filter by release type, offering only the types this artist has.
+  const groups = [['album', 'Albums'], ['ep', 'EPs'], ['single', 'Singles']]
+    .map(([key, label]) => ({ key, label, items: albums.filter((a) => releaseGroup(a) === key) }))
+    .filter((g) => g.items.length);
+  const draw = () => {
+    const chosen = groups.find((g) => g.key === type);
+    const shown = chosen ? chosen.items : albums;
+    document.getElementById('release-tabs').innerHTML =
+      groups.length > 1
+        ? [{ key: '', label: 'All', items: albums }, ...groups]
+            .map((g) => {
+              const on = g.key === (chosen?.key || '');
+              return `<button class="${on ? 'active' : ''}" aria-pressed="${on}" data-type="${g.key}">${g.label} <span class="tag-n">${g.items.length}</span></button>`;
+            })
+            .join('')
+        : '';
+    document.getElementById('releases').innerHTML = shown.length
+      ? `<div class="grid">${shown.map((a) => albumCard(a, avgs[a.source_id])).join('')}</div>`
+      : `<div class="center-note">No releases found for this artist.</div>`;
+    viewEl.querySelectorAll('.release-tabs button').forEach((b) => {
+      b.onclick = () => {
+        type = b.dataset.type;
+        // Keep the choice in the URL, so Back from an album returns to it.
+        history.replaceState(null, '', `#/artist/${id}${type ? `/${type}` : ''}`);
+        draw();
+        viewEl.querySelector('.release-tabs .active')?.focus();
+        wireLevels();
+      };
+    });
+    wireCards();
+  };
+  draw();
 }
 
-function albumCard(a, avg) {
+// `artist` is shown where the cards mix several artists, as in search results.
+function albumCard(a, avg, artist = '') {
   const year = a.release_date ? String(a.release_date).slice(0, 4) : '';
-  const type = a.record_type && a.record_type !== 'album' ? a.record_type : '';
+  const type = releaseLabel(a);
   return `
     <div class="card" data-open="album:${esc(idFromSource(a.source_id))}">
       ${cover(a.image_url)}
       <div class="meta">
-        <div class="title">${esc(a.title)}</div>
+        <a class="title" href="${itemHref(a)}">${esc(a.title)}</a>
+        ${artist ? `<div class="sub">${esc(artist)}</div>` : ''}
         <div class="row">
-          <span class="sub">${esc(year)}</span>
-          ${type ? `<span class="badge">${esc(type)}</span>` : ''}
+          ${year ? `<span class="sub">${esc(year)}</span>` : ''}
+          <span class="badge">${type}</span>
         </div>
         ${
           avg && avg.count
@@ -3343,7 +3404,7 @@ async function showPage() {
     if (path === 'feed' || !path) return await renderFeed(arg);
     if (path === 'search') return await renderSearch(decodeURIComponent(arg || ''));
     if (path === 'discover') return await renderDiscover();
-    if (path === 'artist') return await renderArtist(arg);
+    if (path === 'artist') return await renderArtist(arg, sub);
     if (path === 'album') return await renderAlbum(arg);
     if (path === 'track') return await renderTrack(arg);
     if (path === 'list') return await renderList(arg);
@@ -3370,18 +3431,20 @@ async function showPage() {
 }
 
 // ---------- Search autocomplete ----------
-// Live artist suggestions under the search bar (debounced; click or ↑/↓+Enter).
+// Live artist and album suggestions under the search bar (debounced; click or ↑/↓+Enter).
 function initSearchAutocomplete() {
   const input = document.getElementById('search-input');
   const box = document.getElementById('search-suggest');
   if (!input || !box) return;
 
-  let items = [];   // current suggestion artists
+  let items = [];   // current suggestions: { href, image, icon, name, sub }
   let active = -1;  // highlighted row (−1 = none)
   let seq = 0;      // request counter, so stale responses are ignored
   let timer = null;
 
   const close = () => {
+    clearTimeout(timer);
+    seq += 1; // a lookup still on its way must not reopen the box
     box.hidden = true;
     box.innerHTML = '';
     items = [];
@@ -3389,10 +3452,10 @@ function initSearchAutocomplete() {
     input.setAttribute('aria-expanded', 'false');
   };
 
-  const go = (artist) => {
+  const go = (item) => {
     close();
     input.blur();
-    location.hash = `#/artist/${artist.id}`;
+    location.hash = item.href;
   };
 
   function render() {
@@ -3401,10 +3464,10 @@ function initSearchAutocomplete() {
       .map(
         (a, i) => `
         <div class="suggest-item ${i === active ? 'active' : ''}" data-i="${i}" role="option" aria-selected="${i === active}">
-          ${cover(a.image_url, 'suggest-img', ICON_MIC)}
+          ${cover(a.image, 'suggest-img', a.icon)}
           <div class="suggest-meta">
             <div class="suggest-name">${esc(a.name)}</div>
-            <div class="suggest-sub">${a.nb_album != null ? `${a.nb_album} release${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
+            <div class="suggest-sub">${esc(a.sub)}</div>
           </div>
         </div>`
       )
@@ -3435,7 +3498,14 @@ function initSearchAutocomplete() {
     try {
       const data = await api(`/search?q=${encodeURIComponent(q)}`);
       if (mine !== seq || input.value.trim() !== q) return; // superseded
-      items = (data.artists || []).slice(0, 6);
+      items = [
+        ...(data.artists || []).slice(0, 3).map((a) => ({
+          href: `#/artist/${a.id}`, image: a.image_url, icon: ICON_MIC, name: a.name, sub: 'Artist',
+        })),
+        ...(data.albums || []).slice(0, 5).map((a) => ({
+          href: itemHref(a), image: a.image_url, icon: ICON_DISC, name: a.title, sub: `${releaseLabel(a)} by ${a.artist}`,
+        })),
+      ];
       active = -1;
       render();
     } catch {

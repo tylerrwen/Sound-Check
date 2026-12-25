@@ -4,13 +4,18 @@ import { asyncRoute } from './asyncRoute.js';
 
 const router = Router();
 
-// GET /api/search?q=  — search for artists
+// GET /api/search?q=  — search for artists and albums
 router.get('/search', asyncRoute(async (req, res) => {
   const q = String(req.query.q || '').trim();
-  if (!q) return res.json({ artists: [] });
+  if (!q) return res.json({ artists: [], albums: [] });
   try {
-    const data = await dz(`/search/artist?q=${encodeURIComponent(q)}&limit=24`);
-    res.json({ artists: (data.data || []).map(normalizeArtist) });
+    const [artists, albums] = await Promise.all(
+      ['artist', 'album'].map((type) => dz(`/search/${type}?q=${encodeURIComponent(q)}&limit=24`))
+    );
+    res.json({
+      artists: (artists.data || []).map(normalizeArtist),
+      albums: (albums.data || []).map((a) => normalizeAlbum(a)),
+    });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }

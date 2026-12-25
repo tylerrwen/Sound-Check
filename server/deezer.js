@@ -51,7 +51,6 @@ function metaLine(parts) {
 
 export function normalizeArtist(a) {
   const fans = fmtCount(a.nb_fan);
-  const albums = a.nb_album != null ? `${a.nb_album} album${a.nb_album === 1 ? '' : 's'}` : null;
   return {
     id: String(a.id),
     name: a.name,
@@ -61,7 +60,7 @@ export function normalizeArtist(a) {
     formed_year: null,
     image_url: a.picture_medium || a.picture_big || a.picture || null,
     biography: null,
-    description: metaLine([fans ? `${fans} fans on Deezer` : null, albums]),
+    description: fans ? `${fans} fans on Deezer` : null,
   };
 }
 

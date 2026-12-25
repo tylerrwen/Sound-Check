@@ -319,3 +319,30 @@ test('touching beside the cap does not move a fader, and a cancelled drag is put
   assert.deepEqual(moves, [5, 3]);
   assert.deepEqual(saved, []);
 });
+
+test('search results list albums even when no artist matches', async () => {
+  const album = { ...ALBUM, record_type: 'ep' };
+  const { navigate, el } = await bootApp((m, path) => path.startsWith('/search') && [200, { artists: [], albums: [album] }]);
+  await navigate('#/search/test');
+  assert.match(el('view').innerHTML, /href="#\/album\/1">Test Album<\/a>[\s\S]*Testers[\s\S]*EP/);
+});
+
+test('an artist page filters releases by type', async () => {
+  const release = (id, title, record_type) => ({ ...ALBUM, source_id: `album:${id}`, title, record_type });
+  const albums = [
+    release(1, 'Long One', 'album'), release(2, 'Hits', 'compile'),
+    release(3, 'Short One', 'ep'), release(4, 'Lone Song', 'single'),
+  ];
+  const { navigate, el } = await bootApp((m, path) => {
+    if (path.startsWith('/artists/')) return [200, { artist: { name: 'X' }, albums }];
+    if (path === '/items/averages') return [200, { averages: {} }];
+  });
+  const shown = async (hash) => {
+    await navigate(hash);
+    return albums.map((a) => a.title).filter((t) => el('releases').innerHTML.includes(t));
+  };
+  assert.deepEqual(await shown('#/artist/9'), ['Long One', 'Hits', 'Short One', 'Lone Song']);
+  assert.deepEqual(await shown('#/artist/9/album'), ['Long One', 'Hits']);
+  assert.deepEqual(await shown('#/artist/9/ep'), ['Short One']);
+  assert.deepEqual(await shown('#/artist/9/single'), ['Lone Song']);
+});
