@@ -329,11 +329,9 @@ const ICON_DISC = lineIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="1
 const ICON_NOTE = lineIcon('<path d="M9 18V5l11-2v13"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>', 28);
 const ICON_MIC = lineIcon('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/>', 28);
 
-// A preview button's inner markup: the play/pause icons live side by side and
-// CSS shows whichever fits the state, so toggling never destroys sibling content
-// (like a track number). `lead` is optional markup shown before the icons.
-function previewBtnInner(lead = '') {
-  return `${lead}<span class="sc-play-ic">${ICON_PLAY}</span><span class="sc-pause-ic">${ICON_PAUSE}</span>`;
+// A preview button's inner markup: both icons, with CSS showing the one that fits.
+function previewBtnInner() {
+  return `<span class="sc-play-ic">${ICON_PLAY}</span><span class="sc-pause-ic">${ICON_PAUSE}</span>`;
 }
 
 // ---------- Audio previews (Deezer 30s clips) ----------
@@ -1735,10 +1733,11 @@ function reviewsHtml(entries, noun) {
     : `<div class="center-note">No ratings yet. Rate this ${noun} to start the conversation.</div>`;
 }
 
-// A track's play button, showing its number until hovered or playing.
+// A track's number and, when Deezer has a clip for it, its play button.
 function trackPlayBtn(t, artist, n) {
-  if (!t.preview) return `<span class="track-n num">${n}</span>`;
-  return `<button class="sc-preview-btn" data-preview="${esc(t.preview)}" data-title="${esc(t.title)}" data-artist="${esc(artist)}" data-play-label="Play preview of ${esc(t.title)}" aria-label="Play preview of ${esc(t.title)}" title="Play 30-second preview">${previewBtnInner(`<span class="num">${n}</span>`)}</button>`;
+  const number = `<span class="track-n num">${n}</span>`;
+  if (!t.preview) return number;
+  return `${number}<button class="sc-preview-btn" data-preview="${esc(t.preview)}" data-title="${esc(t.title)}" data-artist="${esc(artist)}" data-play-label="Play preview of ${esc(t.title)}" aria-label="Play preview of ${esc(t.title)}" title="Play 30-second preview">${previewBtnInner()}</button>`;
 }
 
 // One channel on the album desk: play button, fader at your rating with a tick at
