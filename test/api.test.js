@@ -1132,3 +1132,72 @@ test('recommendations are empty (no catalog call) until the user rates something
   assert.deepEqual(res.body.seeds, []);
   assert.deepEqual(res.body.items, []);
 });
+
+// ---------- regressions: crashes and account safety ----------
+// The timeout matters: without the fix these requests are never answered.
+test('input that cannot be converted to text gets an error, not a crash', { timeout: 10_000 }, async () => {
+  const search = await req('GET', '/api/search?q[toString]=1');
+  assert.equal(search.status, 500);
+  const bad = { toString: 1 };
+  const register = await req('POST', '/api/auth/register', { body: { username: bad } });
+  assert.equal(register.status, 500);
+  const forgot = await req('POST', '/api/auth/forgot', { body: { login: bad } });
+  assert.equal(forgot.status, 500);
+  assert.equal((await req('GET', '/api/health')).status, 200);
+});
+
+test('usernames are unique regardless of case', async () => {
+  const u = await makeUser();
+  const clash = await req('POST', '/api/auth/register', {
+    body: { username: u.username.toUpperCase(), email: `other-${u.username}@example.com`, password: 'Secret1!' },
+  });
+  assert.equal(clash.status, 409);
+  // The database enforces it too, whatever path the insert takes.
+  assert.throws(
+    () =>
+      db
+        .prepare("INSERT INTO users (username, email, password_hash) VALUES (?, ?, '')")
+        .run(u.username.toUpperCase(), `direct-${u.username}@example.com`),
+    /UNIQUE/
+  );
+});
+
+// Sign in through /api/auth/google with Google's token check faked.
+async function googleSignIn(claims) {
+  const realFetch = globalThis.fetch;
+  process.env.GOOGLE_CLIENT_ID = 'test-client';
+  globalThis.fetch = (url, opts) =>
+    String(url).startsWith('https://oauth2.googleapis.com/tokeninfo')
+      ? Promise.resolve(
+          Response.json({ iss: 'accounts.google.com', aud: 'test-client', email_verified: 'true', ...claims })
+        )
+      : realFetch(url, opts);
+  try {
+    return await req('POST', '/api/auth/google', { body: { credential: 'fake' } });
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.GOOGLE_CLIENT_ID;
+  }
+}
+
+test('Google sign-in locks out whoever pre-registered the email without verifying it', async () => {
+  const attacker = await makeUser({ verified: false });
+  const g = await googleSignIn({ sub: `g-${attacker.username}`, email: `${attacker.username}@example.com` });
+  assert.equal(g.status, 200);
+  assert.equal(g.body.user.id, attacker.id);
+  assert.equal(g.body.user.email_verified, true);
+
+  assert.equal((await req('GET', '/api/auth/me', { token: attacker.token })).status, 401);
+  const login = await req('POST', '/api/auth/login', { body: { login: attacker.username, password: 'Secret1!' } });
+  assert.equal(login.status, 401);
+  assert.equal((await req('GET', '/api/auth/me', { token: g.body.token })).status, 200);
+});
+
+test('Google sign-in keeps the password and sessions of a verified account', async () => {
+  const u = await makeUser();
+  const g = await googleSignIn({ sub: `g-${u.username}`, email: `${u.username}@example.com` });
+  assert.equal(g.body.user.id, u.id);
+  assert.equal((await req('GET', '/api/auth/me', { token: u.token })).status, 200);
+  const login = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } });
+  assert.equal(login.status, 200);
+});

@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { dz, normalizeArtist, normalizeAlbum, normalizeTrack } from './deezer.js';
+import { asyncRoute } from './asyncRoute.js';
 
 const router = Router();
 
 // GET /api/search?q=  — search for artists
-router.get('/search', async (req, res) => {
+router.get('/search', asyncRoute(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) return res.json({ artists: [] });
   try {
@@ -13,10 +14,10 @@ router.get('/search', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/artists/:id/albums  — an artist's full discography
-router.get('/artists/:id/albums', async (req, res) => {
+router.get('/artists/:id/albums', asyncRoute(async (req, res) => {
   try {
     const [artist, albumsData] = await Promise.all([
       dz(`/artist/${encodeURIComponent(req.params.id)}`).catch(() => null),
@@ -29,10 +30,10 @@ router.get('/artists/:id/albums', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/albums/:id  — album detail + its track listing
-router.get('/albums/:id', async (req, res) => {
+router.get('/albums/:id', asyncRoute(async (req, res) => {
   try {
     const a = await dz(`/album/${encodeURIComponent(req.params.id)}`);
     const album = normalizeAlbum(a, a.artist);
@@ -42,10 +43,10 @@ router.get('/albums/:id', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/tracks/:id  — a single track with its album/artist context
-router.get('/tracks/:id', async (req, res) => {
+router.get('/tracks/:id', asyncRoute(async (req, res) => {
   try {
     const t = await dz(`/track/${encodeURIComponent(req.params.id)}`);
     const album = t.album || null;
@@ -58,6 +59,6 @@ router.get('/tracks/:id', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
-});
+}));
 
 export default router;

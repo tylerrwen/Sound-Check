@@ -10,6 +10,7 @@ import { Router } from 'express';
 import db from './db.js';
 import { authRequired } from './auth.js';
 import { dz, normalizeAlbum } from './deezer.js';
+import { asyncRoute } from './asyncRoute.js';
 
 const router = Router();
 
@@ -58,7 +59,7 @@ async function fetchNewReleases(limit = 18) {
   return pool.slice(0, limit);
 }
 
-router.get('/new-releases', async (req, res) => {
+router.get('/new-releases', asyncRoute(async (req, res) => {
   if (newReleasesCache.items.length && Date.now() - newReleasesCache.at < NEW_RELEASES_TTL) {
     return res.json({ items: newReleasesCache.items });
   }
@@ -72,7 +73,7 @@ router.get('/new-releases', async (req, res) => {
   } catch {
     res.json({ items: [] });
   }
-});
+}));
 
 // ---------- Recommendations from a user's reviews ----------
 const recCache = new Map(); // userId -> { at, data }
@@ -156,7 +157,7 @@ async function recommendFor(userId) {
   return { items: items.slice(0, 12), seeds: seeds.map((s) => s.artist) };
 }
 
-router.get('/recommendations', authRequired, async (req, res) => {
+router.get('/recommendations', authRequired, asyncRoute(async (req, res) => {
   const cached = recCache.get(req.user.id);
   if (cached && Date.now() - cached.at < REC_TTL) return res.json(cached.data);
   try {
@@ -166,6 +167,6 @@ router.get('/recommendations', authRequired, async (req, res) => {
   } catch {
     res.json({ items: [], seeds: [] });
   }
-});
+}));
 
 export default router;

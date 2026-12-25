@@ -830,7 +830,10 @@ async function openRateModal(item) {
   try {
     const r = await api(`/entries/by-source/${encodeURIComponent(item.source_id)}`);
     existing = r.entry;
-  } catch {}
+  } catch {
+    // Opening a blank form here would let Save overwrite a rating we couldn't load.
+    return toast("Couldn't load your rating. Please try again.");
+  }
 
   let rating = existing ? existing.rating : 0;
   const state_local = {
@@ -976,33 +979,14 @@ async function openRateModal(item) {
 
   if (existing) {
     document.getElementById('rv-delete').onclick = async () => {
-      // Snapshot the entry so "Undo" can re-create it exactly.
-      const restore = {
-        source_id: item.source_id,
-        item_type: item.item_type,
-        title: item.title,
-        artist: item.artist,
-        image_url: item.image_url,
-        release_date: item.release_date,
-        rating: existing.rating,
-        review: existing.review || '',
-        is_favorite: !!existing.is_favorite,
-        listened_on: existing.listened_on || null,
-        tags: existing.tags || [],
-      };
+      // Deleting a rating also deletes its likes and comments, which can't be
+      // re-created, so ask first instead of offering an "Undo".
+      if (!confirm('Remove this rating? Its likes and comments will be deleted too. This can\'t be undone.')) return;
       try {
         await api(`/entries/${existing.id}`, { method: 'DELETE' });
         close();
+        toast('Rating removed');
         route();
-        toastAction('Rating removed', 'Undo', async () => {
-          try {
-            await api('/entries', { method: 'POST', body: restore });
-            toast('Rating restored ✓');
-            route();
-          } catch (err) {
-            toast(err.message);
-          }
-        });
       } catch (err) {
         toast(err.message);
       }
@@ -3079,32 +3063,34 @@ async function route() {
   const [, path, arg, sub] = hash.split('/');
   preview.stop(); // don't let a preview keep playing after the view changes
   highlightNav();
+  // Await each view: without it, a failed load skips the catch below.
   try {
-    if (path === 'feed' || !path) return renderFeed(arg);
-    if (path === 'search') return renderSearch(decodeURIComponent(arg || ''));
-    if (path === 'discover') return renderDiscover();
-    if (path === 'artist') return renderArtist(arg);
-    if (path === 'album') return renderAlbum(arg);
-    if (path === 'track') return renderTrack(arg);
-    if (path === 'list') return renderList(arg);
+    if (path === 'feed' || !path) return await renderFeed(arg);
+    if (path === 'search') return await renderSearch(decodeURIComponent(arg || ''));
+    if (path === 'discover') return await renderDiscover();
+    if (path === 'artist') return await renderArtist(arg);
+    if (path === 'album') return await renderAlbum(arg);
+    if (path === 'track') return await renderTrack(arg);
+    if (path === 'list') return await renderList(arg);
     if (path === 'lists') {
       if (!state.user) return (location.hash = '#/login');
-      return renderUserLists(state.user.username);
+      return await renderUserLists(state.user.username);
     }
-    if (path === 'me') return renderProfile(null);
-    if (path === 'settings') return renderSettings();
-    if (path === 'log') return renderLog(arg ? decodeURIComponent(arg) : '');
-    if (path === 'stats') return renderStats();
-    if (path === 'notifications') return renderNotifications();
+    if (path === 'me') return await renderProfile(null);
+    if (path === 'settings') return await renderSettings();
+    if (path === 'log') return await renderLog(arg ? decodeURIComponent(arg) : '');
+    if (path === 'stats') return await renderStats();
+    if (path === 'notifications') return await renderNotifications();
     if (path === 'u') {
       const uname = decodeURIComponent(arg || '');
-      if (sub === 'followers' || sub === 'following') return renderUserList(uname, sub);
-      if (sub === 'lists') return renderUserLists(uname);
-      return renderProfile(uname);
+      if (sub === 'followers' || sub === 'following') return await renderUserList(uname, sub);
+      if (sub === 'lists') return await renderUserLists(uname);
+      return await renderProfile(uname);
     }
-    if (path === 'login') return renderLogin();
-    renderFeed();
+    if (path === 'login') return await renderLogin();
+    await renderFeed();
   } catch (err) {
+    if ((location.hash || '#/feed') !== hash) return; // the user has moved on
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
   }
 }

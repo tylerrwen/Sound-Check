@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
 import { rateLimit } from './rateLimit.js';
+import { asyncRoute } from './asyncRoute.js';
 import { isValidEmailFormat, emailDomainDeliverable } from './email.js';
 import { sendVerificationEmail, sendPasswordResetEmail } from './mailer.js';
 import crypto from 'node:crypto';
@@ -263,7 +264,7 @@ function uniqueUsername(seed) {
   if (base.length < 3) base = `${base}user`.slice(0, 18);
   let name = base;
   let i = 0;
-  while (db.prepare('SELECT 1 FROM users WHERE username = ?').get(name)) {
+  while (db.prepare('SELECT 1 FROM users WHERE lower(username) = lower(?)').get(name)) {
     i += 1;
     const suffix = String(i);
     name = base.slice(0, 20 - suffix.length) + suffix;
@@ -303,7 +304,7 @@ export function authOptional(req, res, next) {
   next();
 }
 
-router.post('/register', registerLimiter, async (req, res) => {
+router.post('/register', registerLimiter, asyncRoute(async (req, res) => {
   const username = String(req.body.username || '').trim();
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
@@ -321,7 +322,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   if (pwProblem) return res.status(400).json({ error: pwProblem });
 
   const exists = db
-    .prepare('SELECT 1 FROM users WHERE username = ? OR email = ?')
+    .prepare('SELECT 1 FROM users WHERE lower(username) = lower(?) OR email = ?')
     .get(username, email);
   if (exists) return res.status(409).json({ error: 'Username or email already taken.' });
 
@@ -337,7 +338,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   const token = createSession(user, req);
   setSessionCookies(res, token);
   res.status(201).json({ token, user: publicUser(user) });
-});
+}));
 
 router.post('/login', loginLimiter, (req, res) => {
   const login = String(req.body.login || '').trim().toLowerCase();
@@ -444,7 +445,7 @@ router.post('/logout-others', authRequired, (req, res) => {
 // POST /api/auth/forgot  — request a password-reset code by email.
 // Always responds { ok: true } regardless of whether the account exists, so this
 // endpoint can't be used to enumerate which emails/usernames are registered.
-router.post('/forgot', forgotLimiter, async (req, res) => {
+router.post('/forgot', forgotLimiter, asyncRoute(async (req, res) => {
   const login = String(req.body?.login || '').trim().toLowerCase();
   if (login) {
     const user = db
@@ -455,7 +456,7 @@ router.post('/forgot', forgotLimiter, async (req, res) => {
     if (user && user.password_hash) await issueResetCode(user);
   }
   res.json({ ok: true });
-});
+}));
 
 // POST /api/auth/reset  — set a new password using the emailed code.
 router.post('/reset', resetLimiter, (req, res) => {
@@ -511,7 +512,7 @@ router.get('/config', (req, res) => {
 });
 
 // POST /api/auth/google  — sign in / register with a Google ID token (credential)
-router.post('/google', loginLimiter, async (req, res) => {
+router.post('/google', loginLimiter, asyncRoute(async (req, res) => {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) {
     return res.status(501).json({ error: 'Google sign-in is not configured on this server.' });
@@ -549,6 +550,13 @@ router.post('/google', loginLimiter, async (req, res) => {
   if (!user) {
     const byEmail = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
     if (byEmail) {
+      // If nobody ever proved they own this email, whoever registered it may not
+      // be its owner. Drop their password and sessions so only the Google user
+      // keeps access.
+      if (!byEmail.email_verified) {
+        db.prepare("UPDATE users SET password_hash = '' WHERE id = ?").run(byEmail.id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(byEmail.id);
+      }
       // Google has already verified this email, so mark it verified on link.
       db.prepare('UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?').run(sub, byEmail.id);
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(byEmail.id);
@@ -566,7 +574,7 @@ router.post('/google', loginLimiter, async (req, res) => {
   const token = createSession(user, req);
   setSessionCookies(res, token);
   res.json({ token, user: publicUser(user) });
-});
+}));
 
 router.get('/me', authRequired, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
@@ -610,13 +618,13 @@ router.post('/verify', authRequired, (req, res) => {
 });
 
 // POST /api/auth/verify/resend  — email a fresh code (rate-limited)
-router.post('/verify/resend', resendLimiter, authRequired, async (req, res) => {
+router.post('/verify/resend', resendLimiter, authRequired, asyncRoute(async (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
   if (user.email_verified) return res.json({ user: publicUser(user) });
   await issueVerificationCode(user);
   res.json({ ok: true });
-});
+}));
 
 // PUT /api/auth/avatar  — upload a profile picture as a base64 data URL
 router.put('/avatar', avatarLimiter, authRequired, (req, res) => {

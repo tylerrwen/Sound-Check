@@ -209,6 +209,21 @@ if (!userCols.includes('email_verified')) {
   db.exec('UPDATE users SET email_verified = 1');
 }
 
+// Usernames are unique regardless of case, matching how login and profiles look
+// them up. A database that already holds clashing names can't take the index, so
+// say which accounts to rename rather than refusing to start.
+const usernameClashes = db
+  .prepare('SELECT group_concat(username) AS names FROM users GROUP BY lower(username) HAVING COUNT(*) > 1')
+  .all();
+if (usernameClashes.length) {
+  console.warn(
+    `⚠  Usernames that differ only by case: ${usernameClashes.map((c) => c.names).join('; ')}. ` +
+      'Rename the duplicates and restart to enforce unique usernames.'
+  );
+} else {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username))');
+}
+
 // Session metadata: capture the device/browser and IP at sign-in, plus a
 // last-seen timestamp, so the account-security page can show a user their active
 // sessions and let them revoke any that look unfamiliar.
