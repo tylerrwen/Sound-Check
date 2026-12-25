@@ -8,6 +8,29 @@ import { join } from 'node:path';
 const PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+// A stand-in for the Deezer API, so no test touches the network. It knows the
+// items in `catalog`; albumBody() below adds the ones it describes.
+const catalog = {}; // source_id -> { title, artist, release_date }
+const deezer = { down: false, calls: [] };
+function fakeDeezer(path) {
+  deezer.calls.push(path);
+  if (deezer.down) return new Response('', { status: 503 });
+  const [, type, id] = /^\/(album|track)\/(\d+)$/.exec(path) || [];
+  if (type) {
+    const item = catalog[`${type}:${id}`];
+    if (!item) return Response.json({ error: { type: 'DataException', message: 'no data', code: 800 } });
+    return Response.json({ id, title: item.title, artist: { id: 1, name: item.artist }, release_date: item.release_date });
+  }
+  if (path.startsWith('/chart/')) {
+    const limit = Number(/limit=(\d+)/.exec(path)[1]);
+    return Response.json({ data: Array.from({ length: limit }, (_, i) => ({ id: 90000 + i })) });
+  }
+  if (path.startsWith('/search/artist')) return Response.json({ data: [{ id: 1, name: 'Seed' }] });
+  if (path.includes('/related')) return Response.json({ data: [{ id: 2, name: 'Neighbour' }] });
+  if (path.startsWith('/artist/2/albums')) return Response.json({ data: [{ id: 95000, title: 'Try This' }] });
+  return Response.json({ data: [] });
+}
+
 let server;
 let db;
 let base;
@@ -22,6 +45,12 @@ before(async () => {
   process.env.SC_DISABLE_RATE_LIMIT = '1'; // suite fires many requests from one IP
   process.env.SC_DISABLE_EMAIL_DNS = '1'; // don't do DNS lookups during tests
   process.env.SC_MAIL_TRANSPORT = 'memory'; // capture emails instead of sending them
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) =>
+    String(url).startsWith('https://api.deezer.com')
+      ? fakeDeezer(String(url).slice('https://api.deezer.com'.length))
+      : realFetch(url, opts);
 
   // Import AFTER env is set so db.js/auth.js pick up the temp paths.
   const { default: app } = await import('../server/app.js');
@@ -44,8 +73,8 @@ after(async () => {
 });
 
 // ---------- helpers ----------
-async function req(method, path, { token, body } = {}) {
-  const headers = {};
+async function req(method, path, { token, body, headers: extra } = {}) {
+  const headers = { ...extra };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(base + path, {
@@ -94,15 +123,11 @@ async function resetCodeFor(email) {
   return msg ? msg.code : null;
 }
 
-function albumBody(source_id, overrides = {}) {
-  return {
-    source_id,
-    item_type: 'album',
-    title: 'Test Album',
-    artist: 'Testers',
-    rating: 4,
-    ...overrides,
-  };
+// A rating to post for an item, which is also added to the fake catalog. (The
+// server takes the title and artist from the catalog, not from the request.)
+function albumBody(source_id, { title = 'Test Album', artist = 'Testers', ...overrides } = {}) {
+  catalog[source_id] = { title, artist };
+  return { source_id, rating: 4, ...overrides };
 }
 
 // ---------- auth ----------
@@ -657,7 +682,7 @@ test('stats summarize the user’s own log', async () => {
   });
   await req('POST', '/api/entries', {
     token: u.token,
-    body: { ...albumBody('track:300', { artist: 'Aphex Twin', rating: 3 }), item_type: 'track' },
+    body: albumBody('track:300', { artist: 'Aphex Twin', rating: 3 }),
   });
 
   const res = await req('GET', '/api/stats', { token: u.token });
@@ -721,7 +746,7 @@ test('the log can be filtered by tag and searched by text', async () => {
   });
   await req('POST', '/api/entries', {
     token: u.token,
-    body: { ...albumBody('track:912', { title: 'Windowlicker', artist: 'Aphex Twin', tags: ['electronic'] }), item_type: 'track' },
+    body: albumBody('track:912', { title: 'Windowlicker', artist: 'Aphex Twin', tags: ['electronic'] }),
   });
 
   // Tag filter: only the two 'electronic' entries.
@@ -1058,9 +1083,9 @@ test('lists require a title', async () => {
 test('batch averages returns per-source community scores', async () => {
   const a = await makeUser();
   const b = await makeUser();
-  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:800', { item_type: 'track', rating: 5 }) });
-  await req('POST', '/api/entries', { token: b.token, body: albumBody('track:800', { item_type: 'track', rating: 4 }) });
-  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:801', { item_type: 'track', rating: 3 }) });
+  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:800', { rating: 5 }) });
+  await req('POST', '/api/entries', { token: b.token, body: albumBody('track:800', { rating: 4 }) });
+  await req('POST', '/api/entries', { token: a.token, body: albumBody('track:801', { rating: 3 }) });
 
   const res = await req('POST', '/api/items/averages', {
     body: { source_ids: ['track:800', 'track:801', 'track:does-not-exist'] },
@@ -1118,8 +1143,6 @@ test('avatar upload, serving, validation, and removal', async () => {
 });
 
 // ---------- home shelves: recommendations ----------
-// These stay hermetic (no live Deezer call): the auth gate rejects before any
-// fetch, and a user with no highly-rated artists returns empty before seeding.
 test('recommendations require authentication', async () => {
   const res = await req('GET', '/api/recommendations');
   assert.equal(res.status, 401);
@@ -1200,4 +1223,134 @@ test('Google sign-in keeps the password and sessions of a verified account', asy
   assert.equal((await req('GET', '/api/auth/me', { token: u.token })).status, 200);
   const login = await req('POST', '/api/auth/login', { body: { login: u.username, password: 'Secret1!' } });
   assert.equal(login.status, 200);
+});
+
+// ---------- regressions: catalog details, lists, notifications, sessions ----------
+test('a rating takes its title and artist from the catalog, not from the request', async () => {
+  const u = await makeUser();
+  const body = { ...albumBody('album:1000', { title: 'Real Title', artist: 'Real Artist' }), title: 'ZZZ fake', artist: 'Nobody', image_url: 'https://evil.example/x.png' };
+  const created = await req('POST', '/api/entries', { token: u.token, body });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.entry.title, 'Real Title');
+  assert.equal(created.body.entry.artist, 'Real Artist');
+  assert.equal(created.body.entry.image_url, null);
+
+  const updated = await req('POST', '/api/entries', { token: u.token, body: { ...body, rating: 5 } });
+  assert.equal(updated.body.entry.rating, 5);
+  assert.equal(updated.body.entry.title, 'Real Title');
+});
+
+test('a track rating is stored as a track with its release date', async () => {
+  const u = await makeUser();
+  catalog['track:1001'] = { title: 'Song', artist: 'Singer', release_date: '2001-03-12' };
+  const created = await req('POST', '/api/entries', { token: u.token, body: { source_id: 'track:1001', rating: 4 } });
+  assert.equal(created.body.entry.item_type, 'track');
+  assert.equal(created.body.entry.release_date, '2001-03-12');
+});
+
+test('items missing from the catalog cannot be rated', async () => {
+  const u = await makeUser();
+  for (const source_id of ['album:999999', 'album:abc', 'made-up']) {
+    const r = await req('POST', '/api/entries', { token: u.token, body: { source_id, rating: 4 } });
+    assert.equal(r.status, 400, source_id);
+  }
+});
+
+test('when the catalog is down, new ratings get a 502 but existing ones can be edited', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:1002') });
+  deezer.down = true;
+  try {
+    const fresh = await req('POST', '/api/entries', { token: u.token, body: albumBody('album:1003') });
+    assert.equal(fresh.status, 502);
+    const edit = await req('POST', '/api/entries', { token: u.token, body: albumBody('album:1002', { rating: 2 }) });
+    assert.equal(edit.status, 201);
+    assert.equal(edit.body.entry.rating, 2);
+  } finally {
+    deezer.down = false;
+  }
+});
+
+test('an item added after removals goes to the end of the list', async () => {
+  const u = await makeUser();
+  const item = (n) => ({ source_id: `album:${n}`, item_type: 'album', title: `T${n}`, artist: 'X' });
+  const { list } = (await req('POST', '/api/lists', { token: u.token, body: { title: 'L', items: [1, 2, 3, 4, 5].map(item) } })).body;
+  for (const it of list.items.slice(0, 2)) {
+    await req('DELETE', `/api/lists/${list.id}/items/${it.id}`, { token: u.token });
+  }
+  const added = await req('POST', `/api/lists/${list.id}/items`, { token: u.token, body: item(6) });
+  assert.deepEqual(added.body.list.items.map((i) => i.title), ['T3', 'T4', 'T5', 'T6']);
+});
+
+test('updating a list without sending items keeps them', async () => {
+  const u = await makeUser();
+  const items = [{ source_id: 'album:1', item_type: 'album', title: 'Keep', artist: 'X' }];
+  const { list } = (await req('POST', '/api/lists', { token: u.token, body: { title: 'Old', items } })).body;
+  const updated = await req('PUT', `/api/lists/${list.id}`, { token: u.token, body: { title: 'New' } });
+  assert.equal(updated.body.list.title, 'New');
+  assert.deepEqual(updated.body.list.items.map((i) => i.title), ['Keep']);
+});
+
+test('batch averages cover a 300-album discography', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:1300', { rating: 3 }) });
+  const source_ids = Array.from({ length: 300 }, (_, i) => `album:${1001 + i}`); // album:1300 is last
+  const res = await req('POST', '/api/items/averages', { body: { source_ids } });
+  assert.equal(res.body.averages['album:1300'].average, 3);
+});
+
+test('repeated likes and follows leave one notification each, and undoing removes it', async () => {
+  const owner = await makeUser();
+  const actor = await makeUser();
+  const created = await req('POST', '/api/entries', { token: owner.token, body: albumBody('album:1004') });
+  const paths = [`/api/entries/${created.body.entry.id}/like`, `/api/users/${owner.username}/follow`];
+  const types = async () =>
+    (await req('GET', '/api/notifications', { token: owner.token })).body.notifications.map((n) => n.type).sort();
+
+  for (const path of paths) {
+    for (let i = 0; i < 3; i++) {
+      await req('POST', path, { token: actor.token });
+      await req('DELETE', path, { token: actor.token });
+    }
+    await req('POST', path, { token: actor.token });
+  }
+  assert.deepEqual(await types(), ['follow', 'like']);
+
+  await req('DELETE', paths[0], { token: actor.token });
+  assert.deepEqual(await types(), ['follow']);
+});
+
+test('a visitor cannot fake the IP shown in their sessions list', async () => {
+  const u = await makeUser();
+  const login = await req('POST', '/api/auth/login', {
+    body: { login: u.username, password: 'Secret1!' },
+    headers: { 'X-Forwarded-For': '6.6.6.6' },
+  });
+  const { sessions } = (await req('GET', '/api/auth/sessions', { token: login.body.token })).body;
+  const ip = sessions.find((s) => s.current).ip;
+  assert.match(ip, /127\.0\.0\.1|::1/);
+});
+
+test('visitors arriving together share one new-releases load', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 50; i++) catalog[`album:${90000 + i}`] = { title: `New ${i}`, artist: 'X', release_date: today };
+  deezer.calls.length = 0;
+  const results = await Promise.all([1, 2, 3].map(() => req('GET', '/api/new-releases')));
+  for (const r of results) assert.equal(r.body.items.length, 18);
+  assert.equal(deezer.calls.filter((p) => p.startsWith('/chart/')).length, 1);
+  assert.ok(deezer.calls.length <= 30, `${deezer.calls.length} Deezer calls`);
+});
+
+test('recommendations recover once the catalog is back', async () => {
+  const u = await makeUser();
+  await req('POST', '/api/entries', { token: u.token, body: albumBody('album:1005', { rating: 5 }) });
+  deezer.down = true;
+  try {
+    const down = await req('GET', '/api/recommendations', { token: u.token });
+    assert.deepEqual(down.body.items, []);
+  } finally {
+    deezer.down = false;
+  }
+  const up = await req('GET', '/api/recommendations', { token: u.token });
+  assert.deepEqual(up.body.items.map((i) => i.title), ['Try This']);
 });

@@ -12,7 +12,7 @@ export async function dz(path) {
   if (!resp.ok) throw new Error(`Deezer request failed (${resp.status})`);
   const data = await resp.json();
   if (data && data.error) {
-    throw new Error(data.error.message || 'Deezer API error');
+    throw Object.assign(new Error(data.error.message || 'Deezer API error'), { code: data.error.code });
   }
   return data;
 }
@@ -106,7 +106,7 @@ export function normalizeTrack(t, album) {
     artist: t.artist?.name || album?.artist?.name || '',
     album: album?.title || t.album?.title || null,
     image_url: album?.cover_medium || t.album?.cover_medium || null,
-    release_date: album?.release_date || null,
+    release_date: t.release_date || album?.release_date || null,
     duration_ms: t.duration ? Number(t.duration) * 1000 : null,
     // Deezer ships a free 30-second MP3 preview on every track; surface it so the
     // client can offer inline playback. Null for the rare track without one.
@@ -115,4 +115,20 @@ export function normalizeTrack(t, album) {
     genre: null,
     description,
   };
+}
+
+const NO_DATA = 800; // Deezer's error code for an id that doesn't exist
+
+// The catalog's own details for a source_id ("album:123" / "track:123"), or null
+// if there is no such item. Throws when Deezer can't be reached.
+export async function lookupItem(source_id) {
+  const m = /^(album|track):(\d+)$/.exec(source_id);
+  if (!m) return null;
+  try {
+    const data = await dz(`/${m[1]}/${m[2]}`);
+    return m[1] === 'album' ? normalizeAlbum(data) : normalizeTrack(data, data.album);
+  } catch (err) {
+    if (err.code === NO_DATA) return null;
+    throw err;
+  }
 }

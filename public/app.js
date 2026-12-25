@@ -58,8 +58,27 @@ async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+  if (!resp.ok) {
+    throw Object.assign(new Error(data.error || `Request failed (${resp.status})`), { status: resp.status });
+  }
   return data;
+}
+
+// Counts navigations, so a slow response can tell its page is no longer showing.
+let navSeq = 0;
+
+// api() for loading what a page or dialog shows. If the user navigates away first,
+// the promise never settles: the caller simply stops, instead of drawing over the
+// page they moved on to.
+async function viewApi(path, options) {
+  const seq = navSeq;
+  try {
+    const data = await api(path, options);
+    if (seq === navSeq) return data;
+  } catch (err) {
+    if (seq === navSeq) throw err;
+  }
+  return new Promise(() => {});
 }
 
 // ---------- Helpers ----------
@@ -311,7 +330,9 @@ const preview = (() => {
   }
 
   function resume() {
-    if (audio) audio.play().catch(stop);
+    // AbortError only means a pause or another clip interrupted loading; stopping
+    // then would close the player on the clip that replaced this one.
+    if (audio) audio.play().catch((err) => { if (err.name !== 'AbortError') stop(); });
   }
 
   function stop() {
@@ -404,6 +425,8 @@ function wireModal(teardown, label) {
   };
 
   function close() {
+    if (modalRoot._close !== close) return; // already closed, or replaced by another dialog
+    modalRoot._close = null;
     document.removeEventListener('keydown', onKey, true);
     modalRoot._onKey = null;
     modalRoot.onclick = null;
@@ -415,8 +438,12 @@ function wireModal(teardown, label) {
   }
 
   modalRoot._onKey = onKey;
+  modalRoot._close = close;
   document.addEventListener('keydown', onKey, true);
-  modalRoot.onclick = (e) => { if (e.target === modalRoot) close(); };
+  modalRoot.onclick = (e) => {
+    // A link to the page already showing triggers no navigation, so close here.
+    if (e.target === modalRoot || e.target.closest('a')?.hash === location.hash) close();
+  };
 
   // Move focus into the dialog; a modal may refine this to a specific field after.
   const f = focusable();
@@ -644,7 +671,9 @@ async function logout() {
   localStorage.removeItem('sc_token'); // clear any token left by an older version
   renderNav();
   updateVerifyBanner();
-  location.hash = '#/feed';
+  // Setting the hash it already has fires no event, so redraw the feed directly.
+  if (location.hash === '#/feed') route();
+  else location.hash = '#/feed';
 }
 
 const themeBtnHtml = `<button id="theme-toggle" class="nav-icon" type="button" aria-label="Toggle theme"></button>`;
@@ -751,7 +780,7 @@ async function renderNotifications() {
   loading();
   let data;
   try {
-    data = await api('/notifications');
+    data = await viewApi('/notifications');
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
@@ -828,7 +857,7 @@ async function openRateModal(item) {
   // Fetch any existing rating for this item.
   let existing = null;
   try {
-    const r = await api(`/entries/by-source/${encodeURIComponent(item.source_id)}`);
+    const r = await viewApi(`/entries/by-source/${encodeURIComponent(item.source_id)}`);
     existing = r.entry;
   } catch {
     // Opening a blank form here would let Save overwrite a rating we couldn't load.
@@ -957,11 +986,6 @@ async function openRateModal(item) {
         method: 'POST',
         body: {
           source_id: item.source_id,
-          item_type: item.item_type,
-          title: item.title,
-          artist: item.artist,
-          image_url: item.image_url,
-          release_date: item.release_date,
           rating,
           review: document.getElementById('rv-review').value,
           is_favorite: document.getElementById('rv-fav').checked,
@@ -1018,7 +1042,7 @@ async function renderLanding() {
   // Best-effort: a few recent ratings as live social proof.
   let recent = [];
   try {
-    const { entries } = await api('/feed?scope=everyone');
+    const { entries } = await viewApi('/feed?scope=everyone');
     recent = (entries || []).slice(0, 6);
   } catch { /* landing still works without it */ }
 
@@ -1085,7 +1109,7 @@ async function renderFeed(scope) {
     ? scope
     : state.user ? 'following' : 'everyone';
   loading();
-  const { entries, scope: actual } = await api(`/feed?scope=${resolved}`);
+  const { entries, scope: actual } = await viewApi(`/feed?scope=${resolved}`);
 
   const tabs = `
     <div class="tabs feed-tabs">
@@ -1339,10 +1363,11 @@ async function openCommentsModal(meta, btnEl) {
   async function load() {
     let comments = [];
     try {
-      comments = (await api(`/entries/${meta.id}/comments`)).comments;
+      comments = (await viewApi(`/entries/${meta.id}/comments`)).comments;
     } catch (err) {
       toast(err.message);
     }
+    if (modalRoot._close !== close) return; // closed, or replaced, while loading
     currentCount = comments.length;
 
     modalRoot.innerHTML = `
@@ -1423,7 +1448,7 @@ async function renderSearch(q) {
   if (input && !input.value) input.value = q;
   let data;
   try {
-    data = await api(`/search?q=${encodeURIComponent(q)}`);
+    data = await viewApi(`/search?q=${encodeURIComponent(q)}`);
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
@@ -1456,7 +1481,7 @@ async function renderSearch(q) {
 
 async function renderArtist(id) {
   loading();
-  const { artist, albums } = await api(`/artists/${encodeURIComponent(id)}/albums`);
+  const { artist, albums } = await viewApi(`/artists/${encodeURIComponent(id)}/albums`);
   const name = artist?.name || albums[0]?.artist || 'Artist';
   const image = artist?.image_url || albums[0]?.image_url || null;
 
@@ -1465,7 +1490,7 @@ async function renderArtist(id) {
   let avgs = {};
   try {
     if (albums.length) {
-      ({ averages: avgs } = await api('/items/averages', {
+      ({ averages: avgs } = await viewApi('/items/averages', {
         method: 'POST',
         body: { source_ids: albums.map((a) => a.source_id) },
       }));
@@ -1552,13 +1577,13 @@ function takePanel(kicker, albumScore, trackAvg, ratedCount, totalTracks) {
 
 async function renderAlbum(id) {
   loading();
-  const { album, tracks } = await api(`/albums/${encodeURIComponent(id)}`);
+  const { album, tracks } = await viewApi(`/albums/${encodeURIComponent(id)}`);
 
   // Fetch this user's ratings so we can annotate.
   let myMap = {};
   if (state.user) {
     try {
-      const mine = await api('/entries');
+      const mine = await viewApi('/entries');
       mine.entries.forEach((e) => (myMap[e.source_id] = e));
     } catch {}
   }
@@ -1567,7 +1592,7 @@ async function renderAlbum(id) {
   // Aggregate rating + community reviews for this album.
   let summary = { average: null, count: 0, entries: [] };
   try {
-    summary = await api(`/items/${encodeURIComponent(album.source_id)}`);
+    summary = await viewApi(`/items/${encodeURIComponent(album.source_id)}`);
   } catch {}
 
   // Community averages for every track, in one request — powers the per-track
@@ -1575,7 +1600,7 @@ async function renderAlbum(id) {
   let trackAvgs = {};
   try {
     if (tracks.length) {
-      ({ averages: trackAvgs } = await api('/items/averages', {
+      ({ averages: trackAvgs } = await viewApi('/items/averages', {
         method: 'POST',
         body: { source_ids: tracks.map((t) => t.source_id) },
       }));
@@ -1684,7 +1709,7 @@ async function renderTrack(id) {
   loading();
   let track;
   try {
-    ({ track } = await api(`/tracks/${encodeURIComponent(id)}`));
+    ({ track } = await viewApi(`/tracks/${encodeURIComponent(id)}`));
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
@@ -1694,14 +1719,14 @@ async function renderTrack(id) {
   let mine = null;
   if (state.user) {
     try {
-      mine = (await api(`/entries/by-source/${encodeURIComponent(track.source_id)}`)).entry;
+      mine = (await viewApi(`/entries/by-source/${encodeURIComponent(track.source_id)}`)).entry;
     } catch {}
   }
 
   // Aggregate rating + community reviews for this track.
   let summary = { average: null, count: 0, entries: [] };
   try {
-    summary = await api(`/items/${encodeURIComponent(track.source_id)}`);
+    summary = await viewApi(`/items/${encodeURIComponent(track.source_id)}`);
   } catch {}
 
   const dur = track.duration_ms
@@ -1767,11 +1792,11 @@ async function renderProfile(username) {
   loading();
   let data, isMe;
   if (username) {
-    data = await api(`/users/${encodeURIComponent(username)}`);
+    data = await viewApi(`/users/${encodeURIComponent(username)}`);
     isMe = state.user && state.user.username.toLowerCase() === username.toLowerCase();
   } else {
     if (!state.user) return (location.hash = '#/login');
-    data = await api(`/users/${encodeURIComponent(state.user.username)}`);
+    data = await viewApi(`/users/${encodeURIComponent(state.user.username)}`);
     isMe = true;
   }
   const { user, entries, stats } = data;
@@ -1780,7 +1805,7 @@ async function renderProfile(username) {
   // Lists live on their own endpoint; a quiet failure just hides the section.
   let lists = [];
   try {
-    ({ lists } = await api(`/users/${encodeURIComponent(user.username)}/lists`));
+    ({ lists } = await viewApi(`/users/${encodeURIComponent(user.username)}/lists`));
   } catch {}
 
   viewEl.innerHTML = `
@@ -2106,7 +2131,9 @@ async function renderLog(initialTag = '') {
     });
   }
 
+  let loadSeq = 0;
   async function load() {
+    const mine = ++loadSeq;
     const results = document.getElementById('log-results');
     if (!results) return;
     const params = new URLSearchParams();
@@ -2117,11 +2144,13 @@ async function renderLog(initialTag = '') {
 
     let data;
     try {
-      data = await api(`/entries${params.toString() ? `?${params}` : ''}`);
+      data = await viewApi(`/entries${params.toString() ? `?${params}` : ''}`);
     } catch (err) {
+      if (mine !== loadSeq) return;
       results.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
       return;
     }
+    if (mine !== loadSeq) return; // the filters changed again while this loaded
     renderTagFilter(data.tags);
     const { entries } = data;
     const qualifier =
@@ -2144,7 +2173,7 @@ async function renderLog(initialTag = '') {
 async function renderStats() {
   if (!state.user) return (location.hash = '#/login');
   loading();
-  const { stats, distribution, topArtists, topTags, byMonth, since } = await api('/stats');
+  const { stats, distribution, topArtists, topTags, byMonth, since } = await viewApi('/stats');
 
   if (!stats.count) {
     viewEl.innerHTML = `
@@ -2254,7 +2283,7 @@ async function renderStats() {
 // A list of users (followers or following) with an inline follow toggle.
 async function renderUserList(username, kind) {
   loading();
-  const { user, users } = await api(`/users/${encodeURIComponent(username)}/${kind}`);
+  const { user, users } = await viewApi(`/users/${encodeURIComponent(username)}/${kind}`);
   const heading = kind === 'followers' ? 'Followers' : 'Following';
   viewEl.innerHTML = `
     <div class="section-title">
@@ -2474,7 +2503,7 @@ async function renderDiscover() {
   loading();
   let data;
   try {
-    data = await api('/discover');
+    data = await viewApi('/discover');
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
@@ -2571,7 +2600,7 @@ async function renderUserLists(username) {
   loading();
   let data;
   try {
-    data = await api(`/users/${encodeURIComponent(username)}/lists`);
+    data = await viewApi(`/users/${encodeURIComponent(username)}/lists`);
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
     return;
@@ -2599,7 +2628,7 @@ async function renderUserLists(username) {
 async function renderList(id) {
   loading();
   try {
-    const { list } = await api(`/lists/${encodeURIComponent(id)}`);
+    const { list } = await viewApi(`/lists/${encodeURIComponent(id)}`);
     renderListView(list);
   } catch (err) {
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
@@ -2610,6 +2639,12 @@ async function renderList(id) {
 function renderListView(list) {
   const items = list.items || [];
   const canOrder = list.isMine && list.ranked;
+  const seq = navSeq;
+  // Show the list after a change, unless the user has left for another page.
+  const redraw = (updated) => {
+    if (seq === navSeq) renderListView(updated);
+    else if (location.hash === `#/list/${list.id}`) route();
+  };
 
   const rows = items
     .map(
@@ -2672,7 +2707,7 @@ function renderListView(list) {
       const before = items.map(listItemBody);
       try {
         const { list: updated } = await api(`/lists/${list.id}/items/${b.dataset.rm}`, { method: 'DELETE' });
-        renderListView(updated);
+        redraw(updated);
         toastAction('Removed from list', 'Undo', async () => {
           try {
             const { list: restored } = await api(`/lists/${list.id}`, {
@@ -2680,7 +2715,7 @@ function renderListView(list) {
               body: { title: list.title, description: list.description, ranked: list.ranked, items: before },
             });
             toast('Restored ✓');
-            renderListView(restored);
+            redraw(restored);
           } catch (err) {
             toast(err.message);
           }
@@ -2702,7 +2737,7 @@ function renderListView(list) {
         method: 'PUT',
         body: { title: list.title, description: list.description, ranked: list.ranked, items: arr },
       });
-      renderListView(updated);
+      redraw(updated);
     } catch (err) {
       toast(err.message);
     }
@@ -2715,7 +2750,7 @@ function renderListView(list) {
   });
 
   const editBtn = document.getElementById('list-edit');
-  if (editBtn) editBtn.onclick = () => openListEditor(list);
+  if (editBtn) editBtn.onclick = () => openListEditor(list, redraw);
   const delBtn = document.getElementById('list-delete');
   if (delBtn)
     delBtn.onclick = async () => {
@@ -2745,7 +2780,7 @@ function renderListView(list) {
 }
 
 // Create a new list, or edit an existing list's title/description/ranked flag.
-function openListEditor(list) {
+function openListEditor(list, onSaved) {
   if (!ensureVerifiedToPost()) return;
   const editing = !!list;
   modalRoot.hidden = false;
@@ -2789,11 +2824,11 @@ function openListEditor(list) {
     };
     try {
       if (editing) {
-        body.items = (list.items || []).map(listItemBody); // preserve items on a meta edit
+        // No items in the body: the server then leaves the list's items alone.
         const { list: updated } = await api(`/lists/${list.id}`, { method: 'PUT', body });
         close();
         toast('List saved ✓');
-        renderListView(updated);
+        onSaved(updated);
       } else {
         const { list: created } = await api('/lists', { method: 'POST', body });
         close();
@@ -2821,10 +2856,11 @@ async function openAddToListModal(item) {
 
   let lists = [];
   try {
-    ({ lists } = await api(`/users/${encodeURIComponent(state.user.username)}/lists`));
+    ({ lists } = await viewApi(`/users/${encodeURIComponent(state.user.username)}/lists`));
   } catch (err) {
     toast(err.message);
   }
+  if (modalRoot._close !== close) return; // closed while loading
 
   modalRoot.innerHTML = `
     <div class="modal">
@@ -3059,6 +3095,7 @@ function wireCards() {
 
 // ---------- Router ----------
 async function route() {
+  navSeq += 1;
   const hash = location.hash || '#/feed';
   const [, path, arg, sub] = hash.split('/');
   preview.stop(); // don't let a preview keep playing after the view changes
@@ -3090,7 +3127,6 @@ async function route() {
     if (path === 'login') return await renderLogin();
     await renderFeed();
   } catch (err) {
-    if ((location.hash || '#/feed') !== hash) return; // the user has moved on
     viewEl.innerHTML = `<div class="center-note">${esc(err.message)}</div>`;
   }
 }
@@ -3206,7 +3242,10 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
   if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
 });
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  modalRoot._close?.(); // a dialog belongs to the page it was opened on
+  route();
+});
 renderNav();
 updateVerifyBanner();
 route();
@@ -3215,7 +3254,8 @@ route();
 if (state.user) {
   api('/auth/me')
     .then((res) => setSession(res.user))
-    .catch(() => logout());
+    // Only a rejected session means signed out; a network or server error doesn't.
+    .catch((err) => { if (err.status === 401 || err.status === 404) logout(); });
 }
 
 // Keep the notifications badge current: once now, then poll periodically.

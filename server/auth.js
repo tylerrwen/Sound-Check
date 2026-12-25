@@ -146,13 +146,10 @@ function clearAvatarFiles(userId) {
   }
 }
 
-// Best-effort client IP: honor the first X-Forwarded-For hop (if present) so the
-// value is meaningful behind a proxy, otherwise fall back to the socket address.
+// The client's IP. Express works this out from the "trust proxy" setting in app.js;
+// reading X-Forwarded-For here directly would let visitors fake it.
 function clientIp(req) {
-  if (!req) return null;
-  const fwd = req.headers?.['x-forwarded-for'];
-  if (fwd) return String(fwd).split(',')[0].trim().slice(0, 64) || null;
-  return String(req.socket?.remoteAddress || req.ip || '').slice(0, 64) || null;
+  return String(req.ip || '').slice(0, 64) || null;
 }
 
 // Turn a raw User-Agent into a short "Chrome on Windows" label for the sessions

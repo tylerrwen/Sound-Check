@@ -17,6 +17,14 @@ function notify(userId, actorId, type, entryId = null) {
   ).run(userId, actorId, type, entryId);
 }
 
+// Withdraw the notification for an action that was undone, so repeating it (like,
+// unlike, like, …) can't pile up alerts for the recipient.
+function unnotify(userId, actorId, type, entryId = null) {
+  db.prepare(
+    'DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND type = ? AND entry_id IS ?'
+  ).run(userId, actorId, type, entryId);
+}
+
 // Follower / following totals for a user.
 export function counts(userId) {
   const followers = db.prepare('SELECT COUNT(*) n FROM follows WHERE followee_id = ?').get(userId).n;
@@ -60,6 +68,7 @@ router.delete('/users/:username/follow', authRequired, (req, res) => {
     req.user.id,
     target.id
   );
+  unnotify(target.id, req.user.id, 'follow');
   res.json({ isFollowing: false, ...counts(target.id) });
 });
 
@@ -123,12 +132,13 @@ router.post('/entries/:id/like', authRequired, (req, res) => {
 
 // DELETE /api/entries/:id/like  — remove a like
 router.delete('/entries/:id/like', authRequired, (req, res) => {
-  const entry = db.prepare('SELECT id FROM entries WHERE id = ?').get(req.params.id);
+  const entry = db.prepare('SELECT id, user_id FROM entries WHERE id = ?').get(req.params.id);
   if (!entry) return res.status(404).json({ error: 'Rating not found.' });
   db.prepare('DELETE FROM entry_likes WHERE user_id = ? AND entry_id = ?').run(
     req.user.id,
     entry.id
   );
+  unnotify(entry.user_id, req.user.id, 'like', entry.id);
   res.json({ liked: false, likeCount: likeCount(entry.id) });
 });
 

@@ -28,13 +28,17 @@ function isRecent(dateStr, days) {
   return t >= Date.now() - days * 24 * 60 * 60 * 1000 && t <= Date.now() + 24 * 60 * 60 * 1000;
 }
 
+// Each candidate costs one more Deezer call, and Deezer limits calls per IP, so
+// keep this well under that limit.
+const NEW_RELEASE_CANDIDATES = 25;
+
 async function fetchNewReleases(limit = 18) {
   // The albums chart is "popular right now" — a good candidate pool — but its list
   // rows carry no release_date and mix in catalogue classics. So enrich each with
   // the album detail (which has the date) and keep only genuinely recent releases.
   let chart = [];
   try {
-    chart = (await dz('/chart/0/albums?limit=50')).data || [];
+    chart = (await dz(`/chart/0/albums?limit=${NEW_RELEASE_CANDIDATES}`)).data || [];
   } catch {
     return [];
   }
@@ -59,12 +63,16 @@ async function fetchNewReleases(limit = 18) {
   return pool.slice(0, limit);
 }
 
+// Visitors who arrive while the shelf is loading share that one load.
+let newReleasesLoading = null;
+
 router.get('/new-releases', asyncRoute(async (req, res) => {
   if (newReleasesCache.items.length && Date.now() - newReleasesCache.at < NEW_RELEASES_TTL) {
     return res.json({ items: newReleasesCache.items });
   }
   try {
-    const items = await fetchNewReleases();
+    newReleasesLoading ??= fetchNewReleases().finally(() => (newReleasesLoading = null));
+    const items = await newReleasesLoading;
     if (items.length) {
       newReleasesCache.at = Date.now();
       newReleasesCache.items = items;
@@ -162,7 +170,8 @@ router.get('/recommendations', authRequired, asyncRoute(async (req, res) => {
   if (cached && Date.now() - cached.at < REC_TTL) return res.json(cached.data);
   try {
     const data = await recommendFor(req.user.id);
-    recCache.set(req.user.id, { at: Date.now(), data });
+    // An empty result may just mean Deezer was down, so try again next time.
+    if (data.items.length) recCache.set(req.user.id, { at: Date.now(), data });
     res.json(data);
   } catch {
     res.json({ items: [], seeds: [] });

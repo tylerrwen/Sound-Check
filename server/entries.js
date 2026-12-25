@@ -2,6 +2,8 @@ import { Router } from 'express';
 import db from './db.js';
 import { authRequired, authOptional, requireVerified } from './auth.js';
 import { counts, isFollowing } from './social.js';
+import { asyncRoute } from './asyncRoute.js';
+import { lookupItem } from './deezer.js';
 
 const router = Router();
 
@@ -223,18 +225,14 @@ router.get('/entries/by-source/:source_id', authRequired, (req, res) => {
   res.json({ entry: row || null });
 });
 
-// POST /api/entries  — create or update a rating/review (upsert per item)
-router.post('/entries', authRequired, requireVerified, (req, res) => {
+// POST /api/entries  — create or update a rating/review (upsert per item). The
+// title, artist and cover come from the catalog, never from the request: they are
+// shown to everyone, so one user must not be able to choose them.
+router.post('/entries', authRequired, requireVerified, asyncRoute(async (req, res) => {
   const b = req.body || {};
   const source_id = String(b.source_id || '').trim();
-  const item_type = b.item_type === 'track' ? 'track' : b.item_type === 'album' ? 'album' : null;
   const rating = Number(b.rating);
-  const title = String(b.title || '').trim();
-  const artist = String(b.artist || '').trim();
-
-  if (!source_id || !item_type || !title) {
-    return res.status(400).json({ error: 'Missing item information.' });
-  }
+  if (!source_id) return res.status(400).json({ error: 'Missing item information.' });
   if (!(rating >= 0.5 && rating <= 5) || Math.round(rating * 2) !== rating * 2) {
     return res.status(400).json({ error: 'Rating must be between 0.5 and 5, in half-star steps.' });
   }
@@ -242,8 +240,17 @@ router.post('/entries', authRequired, requireVerified, (req, res) => {
   const review = String(b.review || '').slice(0, 5000);
   const is_favorite = b.is_favorite ? 1 : 0;
   const listened_on = b.listened_on ? String(b.listened_on).slice(0, 10) : null;
-  const image_url = b.image_url ? String(b.image_url) : null;
-  const release_date = b.release_date ? String(b.release_date) : null;
+
+  // Re-rating keeps the details already stored, so it needs no catalog call.
+  let item = db.prepare('SELECT * FROM entries WHERE user_id = ? AND source_id = ?').get(req.user.id, source_id);
+  if (!item) {
+    try {
+      item = await lookupItem(source_id);
+    } catch {
+      return res.status(502).json({ error: "Couldn't reach the music catalog. Please try again." });
+    }
+    if (!item) return res.status(400).json({ error: "That item isn't in the music catalog." });
+  }
 
   const row = db
     .prepare(
@@ -254,19 +261,17 @@ router.post('/entries', authRequired, requireVerified, (req, res) => {
           @rating, @review, @is_favorite, @listened_on)
        ON CONFLICT(user_id, source_id) DO UPDATE SET
           rating = @rating, review = @review, is_favorite = @is_favorite,
-          listened_on = @listened_on, title = @title, artist = @artist,
-          image_url = @image_url, release_date = @release_date,
-          updated_at = datetime('now')
+          listened_on = @listened_on, updated_at = datetime('now')
        RETURNING *`
     )
     .get({
       user_id: req.user.id,
       source_id,
-      item_type,
-      title,
-      artist,
-      image_url,
-      release_date,
+      item_type: item.item_type,
+      title: item.title,
+      artist: item.artist,
+      image_url: item.image_url,
+      release_date: item.release_date,
       rating,
       review,
       is_favorite,
@@ -276,7 +281,7 @@ router.post('/entries', authRequired, requireVerified, (req, res) => {
   replaceTags(row.id, normalizeTags(b.tags));
   attachTags([row]);
   res.status(201).json({ entry: row });
-});
+}));
 
 // DELETE /api/entries/:id
 router.delete('/entries/:id', authRequired, (req, res) => {
@@ -311,10 +316,11 @@ router.get('/items/:source_id', authOptional, (req, res) => {
 
 // POST /api/items/averages  — community average + count for a batch of source_ids.
 // Powers the album page's "album score vs. track average" comparison in one round
-// trip instead of one request per track.
+// trip instead of one request per track. The cap matches the longest discography
+// the artist page loads (see /api/artists/:id/albums).
 router.post('/items/averages', (req, res) => {
   const ids = Array.isArray(req.body?.source_ids) ? req.body.source_ids : [];
-  const clean = [...new Set(ids.map((s) => String(s)).filter(Boolean))].slice(0, 100);
+  const clean = [...new Set(ids.map((s) => String(s)).filter(Boolean))].slice(0, 300);
   const averages = {};
   if (clean.length) {
     const placeholders = clean.map(() => '?').join(',');
@@ -352,10 +358,10 @@ router.put('/favorites', authRequired, requireVerified, (req, res) => {
     seen.add(source_id);
     clean.push({
       source_id,
-      title,
-      artist: String(it.artist || '').trim(),
-      image_url: it.image_url ? String(it.image_url) : null,
-      release_date: it.release_date ? String(it.release_date) : null,
+      title: title.slice(0, 300),
+      artist: String(it.artist || '').trim().slice(0, 300),
+      image_url: it.image_url ? String(it.image_url).slice(0, 500) : null,
+      release_date: it.release_date ? String(it.release_date).slice(0, 10) : null,
     });
     if (clean.length === 5) break;
   }

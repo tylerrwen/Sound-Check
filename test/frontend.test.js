@@ -14,7 +14,7 @@ function fakeElement() {
     value: '',
     hidden: true,
     dataset: {},
-    style: {},
+    style: { setProperty() {} },
     classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
     addEventListener() {},
     setAttribute() {},
@@ -23,21 +23,32 @@ function fakeElement() {
     querySelector: () => null,
     querySelectorAll: () => [],
     focus() {},
+    remove() {},
   };
 }
 
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
 // Boot the app signed in. `respond(method, path)` returns [status, body], or a
 // promise of it; anything it doesn't answer gets a 200 with an empty object.
-async function bootApp(respond) {
+async function bootApp(respond, { removed = [] } = {}) {
   const elements = {};
   const requests = [];
+  const bodies = {}; // last body sent, by "METHOD /path"
+  const listeners = {};
+  const audio = { ...fakeElement(), paused: true, plays: [], pause() { this.paused = true; } };
+  // Each play() stays pending until the test settles it.
+  audio.play = () => {
+    audio.paused = false;
+    return new Promise((resolve, reject) => audio.plays.push({ resolve, reject }));
+  };
   const user = { id: 1, username: 'me', email_verified: true };
   const page = {
     location: { hash: '#/login' },
     localStorage: {
       getItem: (k) => (k === 'sc_user' ? JSON.stringify(user) : null),
       setItem() {},
-      removeItem() {},
+      removeItem: (k) => removed.push(k),
     },
     document: {
       cookie: '',
@@ -45,18 +56,22 @@ async function bootApp(respond) {
       activeElement: null,
       getElementById: (id) => (elements[id] ??= fakeElement()),
       querySelectorAll: () => [],
-      addEventListener() {},
+      addEventListener: (type, fn) => (listeners[`document ${type}`] ??= []).push(fn),
+      createElement: () => ({ ...fakeElement(), querySelector: () => fakeElement() }),
+      body: { appendChild: (node) => (page.player = node) },
       removeEventListener() {},
       contains: () => false,
     },
-    fetch: async (url, { method }) => {
+    fetch: async (url, { method, body: sent }) => {
       const path = url.replace('/api', '');
       requests.push(`${method} ${path}`);
+      if (sent) bodies[`${method} ${path}`] = JSON.parse(sent);
       const fallback = path === '/auth/me' ? [200, { user }] : [200, {}];
       const [status, body] = (await respond(method, path)) || fallback;
       return { ok: status < 400, status, json: async () => body };
     },
-    addEventListener() {},
+    addEventListener: (type, fn) => (listeners[type] = fn),
+    Audio: function Audio() { return audio; },
     setTimeout: () => 0,
     clearTimeout() {},
     setInterval: () => 0,
@@ -66,9 +81,15 @@ async function bootApp(respond) {
   };
   page.window = page;
   vm.runInNewContext(source, page);
-  await new Promise((resolve) => setImmediate(resolve)); // let boot requests settle
+  await settle(); // let boot requests finish
   requests.length = 0;
-  return { page, requests, el: page.document.getElementById };
+  // Change the address the way a link does.
+  const navigate = async (hash) => {
+    page.location.hash = hash;
+    listeners.hashchange();
+    await settle();
+  };
+  return { page, requests, bodies, listeners, audio, navigate, el: page.document.getElementById };
 }
 
 const ALBUM = { source_id: 'album:1', item_type: 'album', title: 'Test Album', artist: 'Testers' };
@@ -81,19 +102,23 @@ test('a page that fails to load shows the error instead of loading forever', asy
   assert.match(el('view').innerHTML, /User not found\./);
 });
 
-test('a late failure does not replace the page the user moved on to', async () => {
-  let fail;
-  const pending = new Promise((resolve) => (fail = () => resolve([502, { error: 'Deezer is down' }])));
-  const { page, el } = await bootApp((m, path) => (path.startsWith('/albums/') ? pending : undefined));
-  page.location.hash = '#/album/1';
-  const slow = page.route();
-  page.location.hash = '#/discover';
-  await page.route();
-  const discover = el('view').innerHTML;
-  fail();
-  await slow;
-  assert.equal(el('view').innerHTML, discover);
-});
+for (const [outcome, response] of [
+  ['failure', [502, { error: 'Deezer is down' }]],
+  ['success', [200, { artist: { name: 'Slow Artist' }, albums: [] }]],
+]) {
+  test(`a late ${outcome} does not replace the page the user moved on to`, async () => {
+    let answer;
+    const pending = new Promise((resolve) => (answer = () => resolve(response)));
+    const { navigate, el } = await bootApp((m, path) => (path.startsWith('/artists/') ? pending : undefined));
+    await navigate('#/artist/1');
+    await navigate('#/discover');
+    const discover = el('view').innerHTML;
+    assert.match(discover, /Discover/);
+    answer();
+    await settle();
+    assert.equal(el('view').innerHTML, discover);
+  });
+}
 
 test('the rating form stays closed when the existing rating cannot be loaded', async () => {
   const { page, el } = await bootApp((m, path) => path.startsWith('/entries/by-source/') && [500, { error: 'boom' }]);
@@ -124,4 +149,105 @@ test('removing a rating warns about likes and comments, and only deletes when co
   page.confirm = () => true;
   await el('rv-delete').onclick();
   assert.ok(requests.includes('DELETE /entries/7'));
+});
+
+test('the log shows the latest filter even when an older request answers last', async () => {
+  let answerFirst;
+  const first = new Promise((resolve) => (answerFirst = () => resolve([200, { entries: [], tags: [] }])));
+  const { navigate, el } = await bootApp((m, path) => {
+    if (path === '/entries') return first;
+    if (path === '/entries?type=album') return [200, { entries: [{ ...ALBUM, ...RATING }], tags: [] }];
+  });
+  await navigate('#/log');
+  el('log-type').value = 'album';
+  el('log-type').onchange();
+  await settle();
+  answerFirst();
+  await settle();
+  assert.match(el('log-results').innerHTML, /1 rating/);
+});
+
+for (const [name, response, staysSignedIn] of [
+  ['a server error', [500, {}], true],
+  ['an expired session', [401, { error: 'Invalid or expired session' }], false],
+]) {
+  test(`${name} at startup ${staysSignedIn ? 'keeps' : 'ends'} the sign-in`, async () => {
+    const removed = [];
+    const { page, el } = await bootApp((m, path) => path === '/auth/me' && response, { removed });
+    assert.equal(removed.includes('sc_user'), !staysSignedIn);
+    page.renderNav();
+    assert.equal(/Log out/.test(el('nav').innerHTML), staysSignedIn);
+  });
+}
+
+test('logging out while on the feed redraws it for a signed-out visitor', async () => {
+  const { page, navigate, el } = await bootApp((m, path) => path.startsWith('/feed') && [200, { entries: [], scope: 'following' }]);
+  await navigate('#/feed');
+  assert.match(el('view').innerHTML, /Your feed is quiet/);
+  await page.logout();
+  await settle();
+  assert.match(el('view').innerHTML, /Create your free account/);
+});
+
+test('changing page closes an open dialog', async () => {
+  const { page, navigate, el } = await bootApp((m, path) => path.endsWith('/comments') && [200, { comments: [] }]);
+  await page.openCommentsModal({ id: 7, title: 'T', artist: 'A' }, null);
+  await settle();
+  assert.equal(el('modal-root').hidden, false);
+  await navigate('#/u/someone');
+  assert.equal(el('modal-root').hidden, true);
+  assert.equal(el('modal-root').innerHTML, '');
+});
+
+test('comments that load after their dialog closed do not replace a newer dialog', async () => {
+  let answer;
+  const pending = new Promise((resolve) => (answer = () => resolve([200, { comments: [] }])));
+  const { page, el } = await bootApp((m, path) => {
+    if (path.endsWith('/comments')) return pending;
+    if (path.startsWith('/entries/by-source/')) return [200, { entry: RATING }];
+  });
+  page.openCommentsModal({ id: 7, title: 'T', artist: 'A' }, null);
+  el('modal-root').onclick({ target: el('modal-root') }); // click the backdrop
+  assert.equal(el('modal-root').hidden, true);
+  await page.openRateModal(ALBUM);
+  answer();
+  await settle();
+  assert.match(el('modal-root').innerHTML, /My long review/);
+});
+
+// Click something with a data-preview URL.
+function clickPreview(listeners, url) {
+  const button = { ...fakeElement(), dataset: { preview: url } };
+  const event = { target: { closest: () => button }, preventDefault() {}, stopPropagation() {} };
+  listeners['document click'][0](event);
+}
+
+test('switching previews while the first is loading keeps the second playing', async () => {
+  const { page, listeners, audio } = await bootApp(() => null);
+  clickPreview(listeners, 'a.mp3');
+  clickPreview(listeners, 'b.mp3');
+  audio.plays[0].reject(Object.assign(new Error('interrupted'), { name: 'AbortError' }));
+  await settle();
+  assert.equal(audio.src, 'b.mp3');
+  assert.equal(audio.paused, false);
+  assert.equal(page.player.hidden, false);
+});
+
+test('a preview that cannot play closes the player', async () => {
+  const { page, listeners, audio } = await bootApp(() => null);
+  clickPreview(listeners, 'a.mp3');
+  audio.plays[0].reject(Object.assign(new Error('bad file'), { name: 'NotSupportedError' }));
+  await settle();
+  assert.equal(page.player.hidden, true);
+});
+
+test('editing list details does not send the items', async () => {
+  const list = { id: 3, title: 'Old', description: '', ranked: true, isMine: true, username: 'me', items: [{ ...ALBUM, id: 1 }] };
+  const { navigate, bodies, el } = await bootApp((m, path) => path === '/lists/3' && [200, { list }]);
+  await navigate('#/list/3');
+  el('list-edit').onclick();
+  el('le-title').value = 'New';
+  await el('le-save').onclick();
+  assert.equal(bodies['PUT /lists/3'].title, 'New');
+  assert.equal('items' in bodies['PUT /lists/3'], false);
 });

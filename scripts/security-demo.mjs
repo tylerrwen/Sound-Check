@@ -23,6 +23,14 @@ process.env.SC_DISABLE_RATE_LIMIT = '1';
 process.env.SC_DISABLE_EMAIL_DNS = '1';
 process.env.SC_MAIL_TRANSPORT = 'memory'; // capture the verification code, don't send
 
+// Posting a rating looks the item up on Deezer; answer that locally so the demo
+// works offline.
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts) =>
+  String(url).startsWith('https://api.deezer.com/')
+    ? Response.json({ id: 1, title: 'Demo', artist: { name: 'Demo' } })
+    : realFetch(url, opts);
+
 const { default: app } = await import('../server/app.js');
 const { outbox } = await import('../server/mailer.js');
 
@@ -121,7 +129,7 @@ async function main() {
   check(user.email_verified === false, 'new account starts email_verified: false');
 
   const entryBody = JSON.stringify({
-    source_id: 'album:1', item_type: 'album', title: 'Demo', artist: 'Demo', rating: 5,
+    source_id: 'album:1', rating: 5,
   });
   const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 

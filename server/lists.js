@@ -18,8 +18,8 @@ function cleanItem(raw) {
     item_type,
     title: title.slice(0, 300),
     artist: String(raw.artist || '').trim().slice(0, 300),
-    image_url: raw.image_url ? String(raw.image_url) : null,
-    release_date: raw.release_date ? String(raw.release_date) : null,
+    image_url: raw.image_url ? String(raw.image_url).slice(0, 500) : null,
+    release_date: raw.release_date ? String(raw.release_date).slice(0, 10) : null,
     note: String(raw.note || '').trim().slice(0, 500),
   };
 }
@@ -185,14 +185,18 @@ router.post('/lists/:id/items', authRequired, requireVerified, (req, res) => {
     .get(list.id, it.source_id);
   if (exists) return res.status(409).json({ error: 'That item is already in this list.' });
 
-  const count = db.prepare('SELECT COUNT(*) n FROM list_items WHERE list_id = ?').get(list.id).n;
+  // Removing items leaves gaps in the positions, so append after the highest one
+  // rather than at count + 1.
+  const { count, last } = db
+    .prepare('SELECT COUNT(*) AS count, COALESCE(MAX(position), 0) AS last FROM list_items WHERE list_id = ?')
+    .get(list.id);
   if (count >= MAX_ITEMS) return res.status(400).json({ error: `Lists can hold up to ${MAX_ITEMS} items.` });
 
   db.prepare(
     `INSERT INTO list_items
        (list_id, position, source_id, item_type, title, artist, image_url, release_date, note)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(list.id, count + 1, it.source_id, it.item_type, it.title, it.artist, it.image_url, it.release_date, it.note);
+  ).run(list.id, last + 1, it.source_id, it.item_type, it.title, it.artist, it.image_url, it.release_date, it.note);
   touch(list.id);
   res.status(201).json({ list: getList(list.id, req.user.id) });
 });

@@ -51,7 +51,6 @@ router.get('/tracks/:id', asyncRoute(async (req, res) => {
     const t = await dz(`/track/${encodeURIComponent(req.params.id)}`);
     const album = t.album || null;
     const track = normalizeTrack(t, album);
-    track.release_date = t.release_date || album?.release_date || null;
     track.artist_id =
       t.artist?.id != null ? String(t.artist.id) : album?.artist?.id != null ? String(album.artist.id) : null;
     track.album_id = album?.id != null ? String(album.id) : null;
