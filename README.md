@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/tylerrwen/Sound-Check/actions/workflows/codeql.yml/badge.svg)](https://github.com/tylerrwen/Sound-Check/actions/workflows/codeql.yml)
 
 A **social music diary** — search real artists, browse their albums and tracks, then
-rate (½–5 stars), review, favorite, and log what you've been listening to. Every rating
+rate (0.5–5, on a mixing-desk fader), review, favorite, and log what you've been listening to. Every rating
 shows up on your profile and in a shared activity feed.
 
 Built with a Node/Express + SQLite backend and a dependency-free vanilla-JS frontend.
@@ -23,7 +23,7 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
   device. Changing your password signs all other devices out.
 - **Real catalog search** — find artists (with live as-you-type suggestions), drill into their
   discography, open an album to see its tracks.
-- **Rate & review** — half-star ratings, written reviews, favorites, a "date listened", and
+- **Rate & review** — fader ratings in half steps, written reviews, favorites, a "date listened", and
   free-form **tags** (genres or moods). One rating per item; re-rating updates it in place.
 - **Searchable log** — a dedicated view of your own ratings with full-text search (title, artist,
   review), tag and type filters, and sorting; the stats page adds a "top tags" breakdown.
@@ -45,7 +45,7 @@ Music data comes from the free [Deezer public API](https://developers.deezer.com
 - **Profiles** — every user has a public page with their log, stats (count, average score,
   albums vs. tracks, favorites), their lists, and the comments they've left around the site.
 - **Stats & insights** — a personal analytics page charting your rating distribution
-  (full half-star scale), most-rated artists, and your logging activity over the last
+  (every half step), most-rated artists, and your logging activity over the last
   12 months — all computed from your own log.
 - **Top 5s** — pick and rank your five favorite albums and five favorite songs (from anything
   you've rated); they headline your profile for everyone to see.
@@ -120,7 +120,7 @@ sound-check-web/
 │  └─ seed.js      populates sample users + ratings (npm run seed)
 ├─ public/
 │  ├─ index.html   app shell
-│  ├─ styles.css   dark, music-first theme
+│  ├─ styles.css   mixing-desk theme, dark and light
 │  └─ app.js       the whole single-page app (router, views, rating modal)
 ├─ scripts/
 │  └─ security-demo.mjs  live proof of the CSP/CSRF/verify-gate controls

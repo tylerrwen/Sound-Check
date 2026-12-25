@@ -251,3 +251,71 @@ test('editing list details does not send the items', async () => {
   assert.equal(bodies['PUT /lists/3'].title, 'New');
   assert.equal('items' in bodies['PUT /lists/3'], false);
 });
+
+test('rating with a fader keeps the review, tags, date and favorite mark', async () => {
+  const stored = { ...RATING, is_favorite: 1, listened_on: '2026-01-02', tags: ['rock'] };
+  const { page, bodies } = await bootApp((m, path) => {
+    if (path.startsWith('/entries/by-source/')) return [200, { entry: stored }];
+    if (m === 'POST' && path === '/entries') return [201, { entry: { ...stored, rating: 2.5 } }];
+  });
+  const { entry, old } = await page.saveLevel('album:1', 2.5);
+  assert.deepEqual({ ...bodies['POST /entries'], tags: [...bodies['POST /entries'].tags] }, {
+    source_id: 'album:1',
+    rating: 2.5,
+    review: 'My long review',
+    is_favorite: true,
+    listened_on: '2026-01-02',
+    tags: ['rock'],
+  });
+  assert.equal(entry.rating, 2.5);
+  assert.equal(old.rating, 4); // what Undo goes back to
+});
+
+test('a fader does not save over a rating it could not load', async () => {
+  const { page, requests } = await bootApp((m, path) => path.startsWith('/entries/by-source/') && [500, { error: 'boom' }]);
+  await assert.rejects(page.saveLevel('album:1', 2.5), /boom/);
+  assert.ok(!requests.includes('POST /entries'));
+});
+
+// A 220px fader with its bottom at y = 220, so each point is 40px.
+function fader(page, options) {
+  const on = {};
+  const el = {
+    ...fakeElement(),
+    addEventListener: (type, fn) => (on[type] = fn),
+    getBoundingClientRect: () => ({ top: 0, bottom: 220, height: 220 }),
+    setPointerCapture() {},
+  };
+  const moves = [];
+  page.wireFader(el, { onInput: (v) => moves.push(v), ...options });
+  const at = (clientY, pointerType = 'mouse') => ({
+    clientY, pointerType, button: 0, pointerId: 1, preventDefault() {}, target: { closest: () => null },
+  });
+  return { on, at, moves };
+}
+
+test('dragging a fader moves in half steps, stops at the ends and saves once', async () => {
+  const { page } = await bootApp(() => null);
+  const saved = [];
+  const { on, at, moves } = fader(page, { value: 3, onCommit: (v, before) => saved.push([v, before]) });
+  on.pointerdown(at(90));
+  on.pointermove(at(65));
+  on.pointermove(at(-500));
+  on.pointermove(at(72));
+  on.pointerup(at(72));
+  assert.deepEqual(moves, [3, 3.5, 5, 3.5]);
+  assert.deepEqual(saved, [[3.5, 3]]);
+});
+
+test('touching beside the cap does not move a fader, and a cancelled drag is put back', async () => {
+  const { page } = await bootApp(() => null);
+  const saved = [];
+  const { on, at, moves } = fader(page, { value: 3, onCommit: (v) => saved.push(v) });
+  on.pointerdown(at(10, 'touch'));
+  on.pointermove(at(10, 'touch'));
+  assert.deepEqual(moves, []);
+  on.pointerdown(at(10));
+  on.pointercancel(at(10));
+  assert.deepEqual(moves, [5, 3]);
+  assert.deepEqual(saved, []);
+});

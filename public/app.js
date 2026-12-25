@@ -87,15 +87,102 @@ const esc = (s) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
   );
 
-function starHtml(rating) {
-  const r = Math.round((rating || 0) * 2) / 2; // snap to halves — never quarter stars
-  let out = '';
-  for (let i = 1; i <= 5; i++) {
-    if (r >= i) out += '<span class="st full">★</span>';
-    else if (r >= i - 0.5) out += '<span class="st half">★<span class="fill">★</span></span>';
-    else out += '<span class="st empty">★</span>';
-  }
-  return `<span class="stars">${out}</span>`;
+// A rating as a small horizontal level: a slot, a cap at the score, the number.
+function levelHtml(rating) {
+  const n = fmtAvg(rating).toFixed(1);
+  return `<span class="level" role="img" aria-label="${n} out of 5"><span class="level-slot" style="--v:${rating / 5}"><span class="level-cap"></span></span><span class="num">${n}</span></span>`;
+}
+
+// A vertical fader, the app's rating control. `value` is 0-5; `mark` adds a tick
+// at a second score (the community's). Pass `label` to make it a slider the user
+// can move, and wire it with wireFader().
+function faderHtml(value, { mark = null, label = '', id = '', delay = 0 } = {}) {
+  const role = label
+    ? `role="slider" tabindex="0" aria-orientation="vertical" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${value}" aria-valuetext="${value ? `${value} out of 5` : 'not rated'}"`
+    : 'aria-hidden="true"';
+  return `<span class="fader ${label ? 'movable' : ''} ${value ? '' : 'unset'}" ${id ? `id="${id}"` : ''} ${role} style="--v:${value / 5};--i:${Math.min(delay, 14)}"><span class="fader-slot"></span>${
+    mark == null ? '' : `<span class="fader-mark" style="--m:${mark / 5}"></span>`
+  }<span class="fader-cap"></span></span>`;
+}
+
+// Make a fader draggable in half steps, with arrow keys too. On touch only the cap
+// starts a drag, so scrolling past a fader can't change a rating; `anywhere` lifts
+// that where the page behind can't scroll. onCommit fires once a move is finished.
+function wireFader(el, { value = 0, anywhere = false, canMove, onInput, onCommit }) {
+  const CAP = 20; // matches .fader-cap's height
+  let v = value;
+  let settled = value;
+  let grab = null; // distance from the pointer to the cap's centre while dragging
+  let keyTimer = null;
+
+  const set = (next) => {
+    v = Math.min(5, Math.max(0, Math.round(next * 2) / 2));
+    el.style.setProperty('--v', v / 5);
+    el.classList.toggle('unset', !v);
+    el.setAttribute('aria-valuenow', v);
+    el.setAttribute('aria-valuetext', v ? `${v} out of 5` : 'not rated');
+    onInput?.(v);
+  };
+  const commit = () => {
+    if (v === settled) return;
+    const before = settled;
+    settled = v;
+    onCommit?.(v, before);
+  };
+  const moveTo = (y) => {
+    const box = el.getBoundingClientRect();
+    set(((box.bottom - CAP / 2 - (y - grab)) / (box.height - CAP)) * 5);
+  };
+
+  el.addEventListener('pointerdown', (e) => {
+    const cap = e.target.closest('.fader-cap');
+    if (e.button || (!cap && !anywhere && e.pointerType !== 'mouse')) return;
+    e.preventDefault();
+    if (canMove && !canMove()) return;
+    const box = cap?.getBoundingClientRect();
+    grab = box ? e.clientY - (box.top + box.height / 2) : 0;
+    el.setPointerCapture(e.pointerId);
+    el.classList.add('dragging');
+    el.focus();
+    moveTo(e.clientY);
+  });
+  el.addEventListener('pointermove', (e) => { if (grab !== null) moveTo(e.clientY); });
+  const release = (keep) => () => {
+    if (grab === null) return;
+    grab = null;
+    el.classList.remove('dragging');
+    if (keep) commit();
+    else set(settled);
+  };
+  el.addEventListener('pointerup', release(true));
+  el.addEventListener('pointercancel', release(false));
+  el.addEventListener('keydown', (e) => {
+    const next = { ArrowUp: v + 0.5, ArrowRight: v + 0.5, ArrowDown: v - 0.5, ArrowLeft: v - 0.5, Home: 0, End: 5 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    if (canMove && !canMove()) return;
+    set(next);
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(commit, 700); // wait until the arrow keys come to rest
+  });
+
+  return { reset: (to) => { settled = to; set(to); } };
+}
+
+// Faders rise to their score as they scroll into view.
+function wireLevels() {
+  if (!window.IntersectionObserver) return;
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      e.target.classList.replace('waiting', 'rise');
+      seen.unobserve(e.target);
+    }
+  });
+  viewEl.querySelectorAll('.fader:not(.rise), .level-slot:not(.rise)').forEach((el) => {
+    el.classList.add('waiting');
+    seen.observe(el);
+  });
 }
 
 // Display a community average on the half-star scale: one decimal place, so a mean
@@ -104,7 +191,17 @@ function fmtAvg(x) {
   return x == null ? x : Math.round(x * 10) / 10;
 }
 
-function cover(url, extraClass = '', icon = '♫') {
+// Deezer serves the same cover in several sizes; ask for a sharp one for heroes.
+const bigCover = (url) => (url ? url.replace('/250x250-', '/500x500-') : url);
+
+// "2001-03-07" as "Mar 7, 2001", without shifting the day across time zones.
+function fmtDate(ymd) {
+  const [y, m, d] = String(ymd || '').slice(0, 10).split('-').map(Number);
+  if (!d) return ymd || '';
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function cover(url, extraClass = '', icon = ICON_DISC) {
   if (url) return `<img class="cover ${extraClass}" src="${esc(url)}" loading="lazy" alt="" />`;
   return `<div class="cover placeholder ${extraClass}">${icon}</div>`;
 }
@@ -155,7 +252,7 @@ function pickAndUploadAvatar() {
       const image = await downscaleImage(file, 256);
       const res = await api('/auth/avatar', { method: 'PUT', body: { image } });
       setSession(res.user);
-      toast('Profile photo updated ✓');
+      toast('Profile photo updated');
       route();
     } catch (err) {
       toast(err.message);
@@ -220,6 +317,18 @@ const ICON_VOL =
 const ICON_CLOSE =
   `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 
+const lineIcon = (paths, size = 16) =>
+  `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const ICON_HEART = lineIcon('<path d="M12 20s-7.5-4.6-9-9.2C1.9 7.300 4.200 4.500 7.300 4.500c2 0 3.600 1.100 4.700 2.800 1.100-1.700 2.700-2.800 4.700-2.800 3.100 0 5.400 2.800 4.300 6.300C19.500 15.400 12 20 12 20Z"/>');
+const ICON_COMMENT = lineIcon('<path d="M20 14.500a2 2 0 0 1-2 2H9l-4.500 3.500V6.500a2 2 0 0 1 2-2H18a2 2 0 0 1 2 2Z"/>');
+const ICON_LIST = lineIcon('<path d="M4 7h11M4 12h11M4 17h7M19 13v7M15.500 16.500h7"/>');
+const ICON_X = lineIcon('<path d="M6 6l12 12M18 6 6 18"/>');
+const ICON_UP = lineIcon('<path d="M12 19V5M6 11l6-6 6 6"/>');
+const ICON_DOWN = lineIcon('<path d="M12 5v14M6 13l6 6 6-6"/>');
+const ICON_DISC = lineIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.500"/>', 28);
+const ICON_NOTE = lineIcon('<path d="M9 18V5l11-2v13"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>', 28);
+const ICON_MIC = lineIcon('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/>', 28);
+
 // A preview button's inner markup: the play/pause icons live side by side and
 // CSS shows whichever fits the state, so toggling never destroys sibling content
 // (like a track number). `lead` is optional markup shown before the icons.
@@ -237,6 +346,7 @@ const preview = (() => {
   let currentBtn = null; // the trigger that started the current clip
   let bar = null;        // the docked mini-player element
   let els = {};          // cached bar controls
+  let analysers = null;  // [left, right], reading the sound that is playing
 
   const savedVol = parseFloat(localStorage.getItem('sc_volume'));
   let volume = Number.isFinite(savedVol) ? Math.min(1, Math.max(0, savedVol)) : 0.8;
@@ -256,6 +366,7 @@ const preview = (() => {
       <button class="sc-player-toggle" type="button" aria-label="Play">
         <span class="sc-play-ic">${ICON_PLAY}</span><span class="sc-pause-ic">${ICON_PAUSE}</span>
       </button>
+      <div class="meters" aria-hidden="true"><span class="meter"></span><span class="meter"></span></div>
       <div class="sc-player-meta">
         <div class="sc-player-title"></div>
         <div class="sc-player-artist"></div>
@@ -281,6 +392,7 @@ const preview = (() => {
       mute: bar.querySelector('.sc-player-mute'),
       volume: bar.querySelector('.sc-player-volume'),
       close: bar.querySelector('.sc-player-close'),
+      meters: bar.querySelectorAll('.meter'),
     };
     els.toggle.addEventListener('click', () => (audio && !audio.paused ? audio.pause() : resume()));
     els.close.addEventListener('click', stop);
@@ -300,12 +412,62 @@ const preview = (() => {
     localStorage.setItem('sc_volume', String(volume));
   }
 
+  // Read the clip's real loudness for the level meters. Browsers only allow this
+  // after a click, which is always how a preview starts.
+  function listen() {
+    if (analysers) return void analysers[0].context.resume();
+    if (!window.AudioContext) return;
+    const ctx = new AudioContext();
+    const split = ctx.createChannelSplitter(2);
+    const source = ctx.createMediaElementSource(audio);
+    source.connect(split);
+    source.connect(ctx.destination);
+    analysers = [0, 1].map((channel) => {
+      const node = ctx.createAnalyser();
+      node.fftSize = 512;
+      split.connect(node, channel);
+      return node;
+    });
+  }
+
+  // While a clip plays, move the player's two meters and the meter on that track's
+  // channel strip.
+  function runMeters() {
+    if (!analysers || audio.paused) return setMeters([0, 0]);
+    const samples = new Uint8Array(512);
+    setMeters(analysers.map((node) => {
+      node.getByteTimeDomainData(samples);
+      const loudness = Math.sqrt(samples.reduce((sum, x) => sum + ((x - 128) / 128) ** 2, 0) / samples.length);
+      return Math.min(1, loudness * 2.2);
+    }));
+    requestAnimationFrame(runMeters);
+  }
+  function setMeters([left, right]) {
+    els.meters.forEach((m, i) => m.style.setProperty('--lvl', i ? right : left));
+    const strip = viewEl.querySelector('.strip.on-air .meter');
+    if (strip) strip.style.setProperty('--lvl', (left + right) / 2);
+  }
+  // Mark the channel strip whose track is loaded.
+  function markStrip() {
+    const url = currentBtn?.dataset.preview;
+    viewEl.querySelectorAll('.strip').forEach((el) => el.classList.toggle('on-air', !!url && el.dataset.clip === url));
+  }
+  // An album page shows two buttons for one clip (desk and track list); keep both in step.
+  function mark(playing) {
+    const twins = [...viewEl.querySelectorAll('[data-preview]')].filter((b) => b.dataset.preview === currentBtn.dataset.preview);
+    for (const b of [currentBtn, ...twins]) {
+      b.classList.toggle('playing', playing);
+      b.setAttribute('aria-label', playing ? 'Pause preview' : b.dataset.playLabel || 'Play preview');
+    }
+  }
+
   function reflect() {
     const playing = !!(audio && !audio.paused);
-    if (currentBtn) currentBtn.classList.toggle('playing', playing);
+    if (currentBtn) mark(playing);
     if (bar) {
       bar.classList.toggle('playing', playing);
       els.toggle.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      if (playing) runMeters();
     }
   }
 
@@ -320,6 +482,7 @@ const preview = (() => {
   function ensureAudio() {
     if (audio) return;
     audio = new Audio();
+    audio.crossOrigin = 'anonymous'; // lets listen() read the sound
     audio.volume = volume;
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('loadedmetadata', () => (els.dur.textContent = fmtTime(audio.duration)));
@@ -341,11 +504,11 @@ const preview = (() => {
       audio.currentTime = 0;
     }
     if (currentBtn) {
-      currentBtn.classList.remove('playing');
-      currentBtn.setAttribute('aria-label', currentBtn.dataset.playLabel || 'Play preview');
+      mark(false);
       currentBtn = null;
     }
     if (bar) {
+      markStrip();
       bar.hidden = true;
       bar.classList.remove('playing');
     }
@@ -357,17 +520,16 @@ const preview = (() => {
     if (!bar) buildBar();
 
     // Clicking the trigger that's already loaded toggles play/pause in place.
-    if (currentBtn === btn && audio) {
+    if (audio && currentBtn?.dataset.preview === url) {
       audio.paused ? resume() : audio.pause();
       return;
     }
     // Switching clips: clear the old trigger's state first.
-    if (currentBtn && currentBtn !== btn) {
-      currentBtn.classList.remove('playing');
-      currentBtn.setAttribute('aria-label', currentBtn.dataset.playLabel || 'Play preview');
-    }
+    if (currentBtn) mark(false);
     ensureAudio();
+    listen();
     currentBtn = btn;
+    markStrip();
     audio.src = url;
     els.title.textContent = btn.dataset.title || 'Preview';
     els.artist.textContent = btn.dataset.artist || '';
@@ -453,7 +615,7 @@ function wireModal(teardown, label) {
 
 function loading() {
   viewEl.innerHTML =
-    `<div class="spinner"><div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>`;
+    `<div class="spinner"><div class="loader" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>`;
 }
 
 function idFromSource(source_id) {
@@ -500,7 +662,7 @@ function updateVerifyBanner() {
   verifyBannerEl.innerHTML = `
     <span class="vb-text">Please verify your email to secure your account.</span>
     <button class="btn btn-sm btn-accent" id="vb-verify">Enter code</button>
-    <button class="vb-close" id="vb-dismiss" aria-label="Dismiss">✕</button>`;
+    <button class="vb-close" id="vb-dismiss" aria-label="Dismiss">${ICON_X}</button>`;
   document.getElementById('vb-verify').onclick = () => openVerifyModal();
   // Dismiss just hides it for this page load; it returns on next visit.
   document.getElementById('vb-dismiss').onclick = () => { verifyBannerEl.hidden = true; };
@@ -523,13 +685,13 @@ function openVerifyModal() {
 
   modalRoot.innerHTML = `
     <div class="modal">
-      <h3 style="margin:0 0 6px">Verify your email</h3>
-      <p class="muted" style="margin:0 0 14px">We sent a 6-digit code to <strong>${esc(state.user?.email || 'your email')}</strong>.</p>
+      <h3>Verify your email</h3>
+      <p class="muted modal-sub">We sent a 6-digit code to <strong>${esc(state.user?.email || 'your email')}</strong>.</p>
       <div class="form-error" id="verify-err"></div>
       <div class="field">
         <label>Verification code</label>
         <input id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
-               placeholder="123456" style="letter-spacing:6px;font-size:20px;text-align:center" />
+               placeholder="123456" class="code-input" />
       </div>
       <div class="actions">
         <button class="btn btn-sm" id="verify-resend" type="button">Resend code</button>
@@ -551,7 +713,7 @@ function openVerifyModal() {
       const res = await api('/auth/verify', { method: 'POST', body: { code } });
       setSession(res.user);
       close();
-      toast('Email verified ✓');
+      toast('Email verified');
     } catch (err) {
       errEl.textContent = err.message;
     }
@@ -577,8 +739,8 @@ function openForgotModal(prefill = '') {
   const requestView = () => {
     modalRoot.innerHTML = `
       <div class="modal">
-        <h3 style="margin:0 0 6px">Reset your password</h3>
-        <p class="muted" style="margin:0 0 14px">Enter your email or username and we'll send a 6-digit reset code.</p>
+        <h3>Reset your password</h3>
+        <p class="muted modal-sub">Enter your email or username and we'll send a 6-digit reset code.</p>
         <div class="form-error" id="fp-err"></div>
         <div class="field">
           <label>Email or username</label>
@@ -611,13 +773,13 @@ function openForgotModal(prefill = '') {
   const resetView = (login) => {
     modalRoot.innerHTML = `
       <div class="modal">
-        <h3 style="margin:0 0 6px">Enter your reset code</h3>
-        <p class="muted" style="margin:0 0 14px">If an account matches <strong>${esc(login)}</strong>, we've emailed a 6-digit code. Enter it with your new password.</p>
+        <h3>Enter your reset code</h3>
+        <p class="muted modal-sub">If an account matches <strong>${esc(login)}</strong>, we've emailed a 6-digit code. Enter it with your new password.</p>
         <div class="form-error" id="fp-err"></div>
         <div class="field">
           <label>Reset code</label>
           <input id="fp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
-                 placeholder="123456" style="letter-spacing:6px;font-size:20px;text-align:center" />
+                 placeholder="123456" class="code-input" />
         </div>
         <div class="field">
           <label>New password</label>
@@ -653,7 +815,7 @@ function openForgotModal(prefill = '') {
           body: { login, code: codeEl.value.trim(), password: pwInput.value },
         });
         close();
-        toast('Password reset ✓ Please sign in.');
+        toast('Password reset. Sign in with the new one');
         location.hash = '#/login';
       } catch (err) {
         errEl.textContent = err.message;
@@ -750,7 +912,7 @@ function notifItemLink(n) {
 }
 
 function notifRow(n) {
-  const who = `<a class="notif-user" href="#/u/${esc(n.actor_username)}">@${esc(n.actor_username)}</a>`;
+  const who = `<a class="notif-user" href="#/u/${esc(n.actor_username)}">${esc(n.actor_username)}</a>`;
   const item = n.title ? `<b>${esc(n.title)}</b>` : 'your rating';
   let msg;
   let href;
@@ -769,9 +931,9 @@ function notifRow(n) {
       ${avatarImg(n.actor_avatar, n.actor_username, 'avatar-sm')}
       <div class="notif-main">
         <div class="notif-msg">${msg}</div>
-        <div class="muted notif-time">${esc(String(n.created_at).slice(0, 10))}</div>
+        <div class="muted notif-time">${esc(timeAgo(n.created_at))}</div>
       </div>
-      <button class="notif-dismiss" data-dismiss="${n.id}" title="Dismiss" aria-label="Dismiss">✕</button>
+      <button class="notif-dismiss" data-dismiss="${n.id}" title="Dismiss" aria-label="Dismiss">${ICON_X}</button>
     </div>`;
 }
 
@@ -789,7 +951,7 @@ async function renderNotifications() {
 
   viewEl.innerHTML = `
     <div class="fav-head">
-      <div class="section-title" style="margin:0">Notifications</div>
+      <h1 class="page-title">Notifications</h1>
       ${notifications.length ? '<button class="btn btn-sm" id="notif-clear">Clear all</button>' : ''}
     </div>
     ${
@@ -874,104 +1036,56 @@ async function openRateModal(item) {
 
   modalRoot.hidden = false;
   modalRoot.innerHTML = `
-    <div class="modal">
+    <div class="modal rate-modal">
       <div class="m-head">
-        ${cover(item.image_url, '', item.item_type === 'track' ? '♪' : '♫').replace('cover', 'cover mhimg')}
+        ${cover(item.image_url, 'm-cover', item.item_type === 'track' ? ICON_NOTE : ICON_DISC)}
         <div>
-          <div class="badge">${item.item_type}</div>
           <h3>${esc(item.title)}</h3>
-          <div class="by">${esc(item.artist)}</div>
+          <div class="by">${esc(item.artist)}, ${item.item_type}</div>
         </div>
       </div>
 
-      <div class="starpick" id="starpick" role="slider" tabindex="0" aria-label="Your rating"
-           aria-valuemin="0" aria-valuemax="5" aria-valuenow="${rating}"
-           aria-valuetext="${rating ? rating + ' of 5 stars' : 'not rated'}">
-        ${[1, 2, 3, 4, 5].map((i) => `<span data-v="${i}" aria-hidden="true">★</span>`).join('')}
+      <div class="rate-grid">
+        <div class="rate-strip">
+          <div class="rate-num num" id="rate-num"></div>
+          <div class="rate-desk">
+            <div class="rate-scale num" aria-hidden="true">${[5, 4, 3, 2, 1, 0].map((n) => `<span>${n}</span>`).join('')}</div>
+            ${faderHtml(rating, { label: 'Your rating', id: 'rate-fader' })}
+          </div>
+        </div>
+        <div>
+          <div class="field">
+            <label for="rv-review">Review</label>
+            <textarea id="rv-review" rows="5" placeholder="What did you think?">${esc(state_local.review)}</textarea>
+          </div>
+          <div class="field">
+            <label for="rv-tags">Tags, separated by commas</label>
+            <input type="text" id="rv-tags" placeholder="rock, late night, 2024" value="${esc(state_local.tags.join(', '))}" />
+          </div>
+          <div class="field">
+            <label for="rv-date">Date listened</label>
+            <input type="date" id="rv-date" value="${esc(state_local.listened_on)}" />
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="rv-fav" ${state_local.favorite ? 'checked' : ''} /> Mark as favorite
+          </label>
+        </div>
       </div>
-      <div class="rate-label" id="rate-label"></div>
-
-      <div class="field">
-        <label>Review (optional)</label>
-        <textarea id="rv-review" rows="4" placeholder="What did you think?">${esc(state_local.review)}</textarea>
-      </div>
-      <div class="field">
-        <label>Date listened (optional)</label>
-        <input type="date" id="rv-date" value="${esc(state_local.listened_on)}" />
-      </div>
-      <div class="field">
-        <label>Tags (optional)</label>
-        <input type="text" id="rv-tags" placeholder="e.g. rock, chill, 2024"
-               value="${esc(state_local.tags.join(', '))}" />
-        <div class="field-hint">Comma-separated genres or moods — filter your log by them later.</div>
-      </div>
-      <label class="check-row">
-        <input type="checkbox" id="rv-fav" ${state_local.favorite ? 'checked' : ''} /> ❤ Mark as favorite
-      </label>
 
       <div class="actions">
-        ${existing ? '<button class="btn btn-danger btn-sm" id="rv-delete">Remove</button>' : ''}
+        ${existing ? '<button class="btn btn-danger" id="rv-delete">Remove</button>' : ''}
         <div class="spacer"></div>
-        <button class="btn btn-sm" id="rv-cancel">Cancel</button>
-        <button class="btn btn-accent btn-sm" id="rv-save">${existing ? 'Update' : 'Save'}</button>
+        <button class="btn" id="rv-cancel">Cancel</button>
+        <button class="btn btn-accent" id="rv-save">${existing ? 'Update' : 'Save'}</button>
       </div>
     </div>`;
 
-  // fix the modal cover image sizing (m-head img rule targets img)
-  const mimg = modalRoot.querySelector('.mhimg');
-  if (mimg && mimg.tagName === 'DIV') {
-    mimg.style.cssText = 'width:76px;height:76px;border-radius:8px;font-size:30px;';
-  } else if (mimg) {
-    mimg.style.cssText = 'width:76px;height:76px;border-radius:8px;object-fit:cover;';
-  }
-
-  const starpick = document.getElementById('starpick');
-  const label = document.getElementById('rate-label');
-  const spans = [...starpick.querySelectorAll('span')];
-
-  function paint(val) {
-    spans.forEach((sp) => {
-      const v = Number(sp.dataset.v);
-      const half = val < v && val >= v - 0.5;
-      sp.classList.toggle('on', val >= v);
-      sp.classList.toggle('half', half);
-      sp.innerHTML = half ? '★<i class="pf">★</i>' : '★';
-    });
-    label.textContent = val ? `${val} / 5` : 'Click or use ← → to rate (½ steps)';
-    starpick.setAttribute('aria-valuenow', val);
-    starpick.setAttribute('aria-valuetext', val ? `${val} of 5 stars` : 'not rated');
-  }
-  paint(rating);
-
-  // Keyboard: arrows adjust in half-star steps, Home/End jump to the ends.
-  starpick.addEventListener('keydown', (e) => {
-    let v = rating || 0;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') v = Math.min(5, v + 0.5);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') v = Math.max(0, v - 0.5);
-    else if (e.key === 'Home') v = 0;
-    else if (e.key === 'End') v = 5;
-    else return;
-    e.preventDefault();
+  const showRating = (v) => {
     rating = v;
-    paint(rating);
-  });
-
-  starpick.addEventListener('mousemove', (e) => {
-    const sp = e.target.closest('span');
-    if (!sp) return;
-    const rect = sp.getBoundingClientRect();
-    const half = e.clientX - rect.left < rect.width / 2;
-    paint(Number(sp.dataset.v) - (half ? 0.5 : 0));
-  });
-  starpick.addEventListener('mouseleave', () => paint(rating));
-  starpick.addEventListener('click', (e) => {
-    const sp = e.target.closest('span');
-    if (!sp) return;
-    const rect = sp.getBoundingClientRect();
-    const half = e.clientX - rect.left < rect.width / 2;
-    rating = Number(sp.dataset.v) - (half ? 0.5 : 0);
-    paint(rating);
-  });
+    document.getElementById('rate-num').textContent = v ? v.toFixed(1) : '0.0';
+  };
+  showRating(rating);
+  wireFader(document.getElementById('rate-fader'), { value: rating, anywhere: true, onInput: showRating });
 
   const close = wireModal(() => {
     modalRoot.hidden = true;
@@ -980,7 +1094,7 @@ async function openRateModal(item) {
   document.getElementById('rv-cancel').onclick = close;
 
   document.getElementById('rv-save').onclick = async () => {
-    if (!rating) return toast('Pick a star rating first.');
+    if (!rating) return toast('Move the fader to set your rating first');
     try {
       await api('/entries', {
         method: 'POST',
@@ -994,7 +1108,7 @@ async function openRateModal(item) {
         },
       });
       close();
-      toast('Saved ✓');
+      toast('Saved');
       route(); // refresh current view
     } catch (err) {
       toast(err.message);
@@ -1020,83 +1134,79 @@ async function openRateModal(item) {
 
 // ---------- Views ----------
 
-// A compact, non-interactive rating card for the marketing landing page.
-function landingCard(e) {
-  const icon = e.item_type === 'track' ? '♪' : '♫';
-  return `
-    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
-      ${cover(e.image_url, '', icon)}
-      <div class="meta">
-        <div class="title">${esc(e.title)}</div>
-        <div class="sub">${esc(e.artist)}</div>
-        <div class="row">
-          ${starHtml(e.rating)}
-          ${e.username ? `<span class="badge badge-user">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</span>` : ''}
-        </div>
-      </div>
-    </div>`;
-}
-
 // The logged-out home page: pitches the product and points to sign-up.
 async function renderLanding() {
-  // Best-effort: a few recent ratings as live social proof.
+  // Best-effort: recent ratings fill the desk and the activity section.
   let recent = [];
   try {
     const { entries } = await viewApi('/feed?scope=everyone');
-    recent = (entries || []).slice(0, 6);
+    recent = entries || [];
   } catch { /* landing still works without it */ }
 
   const features = [
-    ['Real music catalog', 'Search real artists and dig through their full discography — albums down to individual tracks.'],
-    ['Rate in half-stars', 'Give anything ½ to 5 stars, write a review, mark favorites, and log the date you listened.'],
-    ['Your Top 5s', 'Rank your five favorite albums and five favorite songs — they headline your profile.'],
-    ['Community scores', 'Every album and track gets its own page with an average rating and everyone’s reviews.'],
-    ['Follow & react', 'Follow other listeners, like and comment on ratings, and get notified when they react to yours.'],
-    ['A living feed', 'See the latest ratings from the whole community — or just the people you follow.'],
+    ['The whole catalog', 'Search any artist and open their full discography, from albums down to single tracks.'],
+    ['Half steps from 0.5 to 5', 'Slide a fader to rate, then add a review, tags and the date you listened.'],
+    ['Album against tracks', 'See whether the songs you rated hold up to the score you gave the album.'],
+    ['Your top 5s', 'Rank five albums and five songs. They sit at the top of your profile.'],
+    ['Everyone’s reviews', 'Each album and track has a page with its average and what people wrote.'],
+    ['People you follow', 'Follow other listeners, like and comment on their ratings, and hear back.'],
   ];
+
+  // Different albums only, so the desk shows a spread rather than one record twice.
+  const onDesk = [...new Map(recent.map((e) => [e.source_id, e])).values()].slice(0, 6);
+  const strips = onDesk.length
+    ? onDesk.map((e) => ({ name: e.title, image: e.image_url, rating: e.rating }))
+    : [4, 2.5, 5, 3.5, 4.5, 3].map((rating, i) => ({ name: `Track ${i + 1}`, image: null, rating }));
 
   viewEl.innerHTML = `
     <section class="landing-hero">
-      <h1 class="lh-title">Every album you love,<br><span class="grad">rated and remembered.</span></h1>
-      <p class="lh-sub">Your social music diary. Rate albums and songs, write reviews, build your
-        top 5s, and follow friends to see what they’re listening to.</p>
-      <div class="lh-cta">
-        <a class="btn btn-accent btn-lg" href="#/login">Create your free account</a>
-        <a class="btn btn-lg" href="#/feed/everyone">Browse the feed →</a>
+      <div class="lh-text">
+        <h1 class="lh-title">Set the level on every record you hear</h1>
+        <p class="lh-sub">Sound-Check is a diary for listening. Slide a fader to rate an album or a song,
+          write down what you thought, and see what your friends are playing.</p>
+        <div class="btn-row">
+          <a class="btn btn-accent btn-lg" href="#/login">Create your free account</a>
+          <a class="btn btn-lg" href="#/feed/everyone">Browse the feed</a>
+        </div>
       </div>
-      <div class="lh-note muted">Free · No music subscription needed · Powered by the Deezer catalog</div>
+      <div class="lh-desk">
+        <div class="desk"><div class="desk-strips">
+          ${strips
+            .map(
+              (t, i) => `
+            <div class="strip">
+              ${cover(t.image, 'strip-cover')}
+              ${faderHtml(t.rating, { label: `Level for ${t.name}`, delay: i * 2 })}
+              <div class="strip-val num">${t.rating.toFixed(1)}</div>
+            </div>`
+            )
+            .join('')}
+        </div></div>
+        <p class="lh-note">${onDesk.length ? 'Real ratings from the community. ' : ''}Move one, nothing is saved</p>
+      </div>
     </section>
 
-    <div class="section-title">Why Sound-Check</div>
     <div class="feature-list">
-      ${features
-        .map(
-          ([title, desc]) => `
-        <div class="feature-row">
-          <h3 class="feature-t">${title}</h3>
-          <p class="feature-d">${desc}</p>
-        </div>`
-        )
-        .join('')}
+      ${features.map(([title, desc]) => `<div><h3>${title}</h3><p>${desc}</p></div>`).join('')}
     </div>
 
     ${
       recent.length
-        ? `<div class="landing-activity-head">
-             <div class="section-title" style="margin:0;border:0;padding:0">Fresh from the community</div>
-             <a class="muted see-all" href="#/feed/everyone">See all →</a>
+        ? `<div class="section-head">
+             <h2 class="section-title">Latest from the community</h2>
+             <a class="more" href="#/feed/everyone">See all</a>
            </div>
-           <div class="grid">${recent.map(landingCard).join('')}</div>`
+           <div class="sessions">${recent.slice(0, 4).map((e, i) => entryCard(e, i)).join('')}</div>`
         : ''
-    }
+    }`;
 
-    <section class="cta-band">
-      <h2>Start your music diary today.</h2>
-      <p>Turn what you listen to into a collection worth showing off.</p>
-      <a class="btn btn-accent btn-lg" href="#/login">Create your account</a>
-    </section>`;
-
+  viewEl.querySelectorAll('.lh-desk .strip').forEach((el, i) => {
+    const out = el.querySelector('.strip-val');
+    wireFader(el.querySelector('.fader'), { value: strips[i].rating, onInput: (v) => (out.textContent = v.toFixed(1)) });
+  });
   wireCards();
+  wireLikes();
+  wireComments();
 }
 
 async function renderFeed(scope) {
@@ -1126,19 +1236,21 @@ async function renderFeed(scope) {
               <a href="#/feed/everyone">Everyone</a> tab to find people.</p>
          </div>`
       : `<div class="center-note">
-           <h2>Welcome to Sound-Check 🎧</h2>
-           <p>Search for an artist above to find albums and songs, then rate and review them.</p>
+           <h2>Nothing rated yet</h2>
+           <p>Search for an artist above, open an album, and be the first to rate it.</p>
            ${!state.user ? '<p><a class="btn btn-accent" href="#/login">Create an account</a></p>' : ''}
          </div>`;
   } else {
-    body = `<div class="grid">${entries.map(entryCard).join('')}</div>`;
+    body = `<div class="sessions">${entries.map((e, i) => entryCard(e, i)).join('')}</div>`;
   }
 
-  // Personalized catalog shelves ride above the activity feed. They're filled in
+  // Personalized catalog shelves sit beside the activity feed. They're filled in
   // asynchronously (they hit the Deezer API) so a slow catalog never delays the feed.
-  const shelves = `<div id="home-shelves"></div>`;
-
-  viewEl.innerHTML = shelves + tabs + body;
+  viewEl.innerHTML = `
+    <div class="feed-layout">
+      <div>${tabs}${body}</div>
+      <aside id="home-shelves"></aside>
+    </div>`;
   viewEl.querySelectorAll('.feed-tabs button[data-scope]').forEach((b) => {
     b.onclick = () => { if (!b.disabled) location.hash = `#/feed/${b.dataset.scope}`; };
   });
@@ -1148,31 +1260,29 @@ async function renderFeed(scope) {
   hydrateHomeShelves();
 }
 
-// A catalog card (album/track from Deezer) with an optional "because …" tag.
-// Unlike entryCard it carries no social stats — these are discovery, not activity.
-function catalogCard(e, tag) {
-  const icon = e.item_type === 'track' ? '♪' : '♫';
-  const year = e.release_date ? String(e.release_date).slice(0, 4) : '';
-  const sub = [esc(e.artist), year].filter(Boolean).join(' · ');
-  return `
-    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
-      ${cover(e.image_url, '', icon)}
-      <div class="meta">
-        <div class="title">${esc(e.title)}</div>
-        ${sub ? `<div class="sub">${sub}</div>` : ''}
-        ${tag ? `<div class="card-tag">${esc(tag)}</div>` : ''}
-      </div>
-    </div>`;
-}
+// Where a rated or catalog item's own page lives.
+const itemHref = (e) => `#/${e.item_type === 'track' ? 'track' : 'album'}/${esc(idFromSource(e.source_id))}`;
 
-// Build one shelf (heading + subtitle + card grid) from catalog items.
+// Build one side shelf (heading + compact rows) from catalog items.
 function shelfHtml(title, sub, items, tagFor) {
   return `
-    <div class="disc-head">
-      <div class="section-title" style="margin:0;border:0;padding:0">${esc(title)}</div>
-      <div class="muted disc-sub">${esc(sub)}</div>
-    </div>
-    <div class="grid">${items.map((e) => catalogCard(e, tagFor ? tagFor(e) : '')).join('')}</div>`;
+    <section class="shelf">
+      <h2 class="section-title">${esc(title)}</h2>
+      <p class="muted shelf-sub">${esc(sub)}</p>
+      ${items
+        .map(
+          (e) => `
+        <a class="shelf-row" href="${itemHref(e)}">
+          ${cover(e.image_url, 'shelf-cover')}
+          <span class="shelf-text">
+            <span class="title">${esc(e.title)}</span>
+            <span class="sub">${esc(e.artist)}</span>
+            ${tagFor && tagFor(e) ? `<span class="sub">${esc(tagFor(e))}</span>` : ''}
+          </span>
+        </a>`
+        )
+        .join('')}
+    </section>`;
 }
 
 // Fetch and render the "New music" and "Recommended from your reviews" shelves
@@ -1186,7 +1296,7 @@ async function hydrateHomeShelves() {
     api('/new-releases')
       .then(({ items }) =>
         items && items.length
-          ? shelfHtml('New music', 'Albums released over the last few months', items.slice(0, 12))
+          ? shelfHtml('New music', 'Released in the last few months', items.slice(0, 6))
           : ''
       )
       .catch(() => ''),
@@ -1199,10 +1309,10 @@ async function hydrateHomeShelves() {
         .then(({ items }) =>
           items && items.length
             ? shelfHtml(
-                'Recommended from your reviews',
-                'Artists like the ones you rated highly',
-                items.slice(0, 12),
-                (e) => (e.because ? `Because you rated ${e.because}` : '')
+                'Recommended for you',
+                'From artists close to the ones you rate highly',
+                items.slice(0, 6),
+                (e) => (e.because ? `Similar to ${e.because}` : '')
               )
             : ''
         )
@@ -1214,84 +1324,76 @@ async function hydrateHomeShelves() {
   const html = [newMusic, recs].filter(Boolean).join('');
   if (!html) { host.remove(); return; } // nothing to show — reclaim the space
   host.innerHTML = html;
-  // Wire the freshly-inserted catalog cards to open their album/track pages.
-  host.querySelectorAll('[data-open]').forEach((el) => {
-    el.onclick = (ev) => {
-      if (ev.target.closest('a')) return;
-      const [type, id] = el.dataset.open.split(':');
-      if (type === 'album') location.hash = `#/album/${id}`;
-      else if (type === 'track') location.hash = `#/track/${id}`;
-    };
-  });
 }
 
-function entryCard(e) {
-  const icon = e.item_type === 'track' ? '♪' : '♫';
+// Like and comment buttons under a rating.
+function cardFoot(e) {
   return `
-    <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
-      <div class="entry-cover-wrap">
-        ${cover(e.image_url, '', icon)}
-        ${e.is_favorite ? '<div class="fav-flag">❤</div>' : ''}
-      </div>
-      <div class="meta">
-        <div class="title">${esc(e.title)}</div>
-        <div class="sub">${esc(e.artist)}</div>
-        <div class="row">
-          ${starHtml(e.rating)}
-          ${e.username ? `<a class="badge badge-user" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-xs')}@${esc(e.username)}</a>` : `<span class="badge">${e.item_type}</span>`}
-        </div>
-        ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
-        ${tagChips(e.tags)}
-        <div class="card-foot">
-          <button class="like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" title="Like this rating">
-            <span class="heart">♥</span> <span class="like-n">${e.like_count || 0}</span>
-          </button>
-          <button class="cmt-btn" data-cmt='${esc(JSON.stringify({ id: e.id, title: e.title, artist: e.artist }))}' title="Comments">
-            <span class="bubble">💬</span> <span class="cmt-n">${e.comment_count || 0}</span>
-          </button>
-        </div>
-      </div>
+    <div class="card-foot">
+      <button class="act like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" aria-label="Like this rating">
+        ${ICON_HEART}<span class="like-n num">${e.like_count || 0}</span>
+      </button>
+      <button class="act cmt-btn" data-cmt='${esc(JSON.stringify({ id: e.id, title: e.title, artist: e.artist }))}' aria-label="Comments">
+        ${ICON_COMMENT}<span class="cmt-n num">${e.comment_count || 0}</span>
+      </button>
     </div>`;
 }
 
-// One community review on an album/track page: who, their stars, text, like/comment.
+// One rating in the feed, a profile or the log: the record on the left, what was
+// said in the middle, and the fader at its score on the right.
+function entryCard(e, i = 0) {
+  const icon = e.item_type === 'track' ? ICON_NOTE : ICON_DISC;
+  return `
+    <article class="session" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
+      ${cover(e.image_url, 'ses-cover', icon)}
+      <div class="ses-main">
+        <div class="ses-by">
+          ${
+            e.username
+              ? `<a class="ses-user" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-sm')}${esc(e.username)}</a>`
+              : `<span>${e.item_type === 'track' ? 'Track' : 'Album'}</span>`
+          }
+          <span>${esc(timeAgo(e.updated_at))}</span>
+          ${e.is_favorite ? '<span class="ses-fav">Favorite</span>' : ''}
+        </div>
+        <a class="title" href="${itemHref(e)}">${esc(e.title)}</a>
+        <div class="sub">${esc(e.artist)}</div>
+        ${e.review ? `<p class="review-text">${esc(e.review)}</p>` : ''}
+        ${tagChips(e.tags)}
+        ${cardFoot(e)}
+      </div>
+      <div class="ses-level" role="img" aria-label="Rated ${e.rating} out of 5">
+        ${faderHtml(e.rating, { delay: i })}
+        <span class="num">${Number(e.rating).toFixed(1)}</span>
+      </div>
+    </article>`;
+}
+
+// One community review on an album/track page: who, their level, text, like/comment.
 function reviewRow(e) {
   return `
     <div class="review-row">
-      <a class="review-av" href="#/u/${esc(e.username)}">${avatarImg(e.avatar_url, e.username, 'avatar-sm')}</a>
+      <a href="#/u/${esc(e.username)}" tabindex="-1" aria-hidden="true">${avatarImg(e.avatar_url, e.username, 'avatar-md')}</a>
       <div class="review-main">
         <div class="review-head">
-          <a class="review-user" href="#/u/${esc(e.username)}">@${esc(e.username)}</a>
-          ${starHtml(e.rating)}
+          <a class="review-user" href="#/u/${esc(e.username)}">${esc(e.username)}</a>
+          ${levelHtml(e.rating)}
         </div>
-        ${e.review ? `<div class="review-text">“${esc(e.review)}”</div>` : ''}
-        <div class="card-foot">
-          <button class="like-btn ${e.liked_by_me ? 'liked' : ''}" data-like="${e.id}" title="Like this rating">
-            <span class="heart">♥</span> <span class="like-n">${e.like_count || 0}</span>
-          </button>
-          <button class="cmt-btn" data-cmt='${esc(JSON.stringify({ id: e.id, title: e.title, artist: e.artist }))}' title="Comments">
-            <span class="bubble">💬</span> <span class="cmt-n">${e.comment_count || 0}</span>
-          </button>
-        </div>
+        ${e.review ? `<p class="review-text">${esc(e.review)}</p>` : ''}
+        ${cardFoot(e)}
       </div>
     </div>`;
 }
 
 // One of a user's comments, shown on their profile with the item it was left on.
 function profileCommentRow(c) {
-  const kind = c.item_type === 'album' ? 'album' : 'track';
-  const href = `#/${kind}/${esc(idFromSource(c.source_id))}`;
-  const icon = c.item_type === 'album' ? '♫' : '♪';
-  const ctx = `<b>${esc(c.title)}</b> · ${esc(c.artist)}`;
+  const href = itemHref(c);
   return `
     <div class="pcmt-row">
-      <a href="${href}">${cover(c.image_url, 'pcmt-cover', icon)}</a>
+      <a href="${href}">${cover(c.image_url, 'pcmt-cover', c.item_type === 'album' ? ICON_DISC : ICON_NOTE)}</a>
       <div class="pcmt-main">
-        <div class="pcmt-ctx">on <a href="${href}">${ctx}</a>${
-          c.entry_username ? ` <span class="muted">— ${esc(c.entry_username)}'s rating</span>` : ''
-        }</div>
-        <div class="pcmt-text">“${esc(c.body)}”</div>
-        <div class="muted pcmt-time">${esc(String(c.created_at).slice(0, 10))}</div>
+        <div class="pcmt-text">${esc(c.body)}</div>
+        <div class="muted pcmt-ctx">On ${c.entry_username ? `${esc(c.entry_username)}’s rating of ` : ''}<a href="${href}">${esc(c.title)}</a>, ${esc(timeAgo(c.created_at))}</div>
       </div>
     </div>`;
 }
@@ -1337,8 +1439,8 @@ function cmtRow(c) {
       <a class="cmt-av" href="#/u/${esc(c.username)}">${avatarImg(c.avatar_url, c.username, 'avatar-xs')}</a>
       <div class="cmt-main">
         <div class="cmt-head">
-          <a class="cmt-user" href="#/u/${esc(c.username)}">@${esc(c.username)}</a>
-          ${mine ? `<button class="cmt-del" data-del-cmt="${c.id}" title="Delete">✕</button>` : ''}
+          <a class="cmt-user" href="#/u/${esc(c.username)}">${esc(c.username)}</a>
+          ${mine ? `<button class="cmt-del" data-del-cmt="${c.id}" title="Delete">${ICON_X}</button>` : ''}
         </div>
         <div class="cmt-text">${esc(c.body)}</div>
       </div>
@@ -1372,14 +1474,14 @@ async function openCommentsModal(meta, btnEl) {
 
     modalRoot.innerHTML = `
       <div class="modal cmt-modal">
-        <h3 style="margin:0 0 2px">Comments</h3>
-        <div class="muted" style="font-size:12.5px;margin-bottom:14px">${esc(meta.title)} · ${esc(meta.artist)}</div>
+        <h3>Comments</h3>
+        <div class="muted modal-sub">${esc(meta.title)} · ${esc(meta.artist)}</div>
         <div class="cmt-list">
           ${comments.length ? comments.map(cmtRow).join('') : '<div class="muted">No comments yet — start the conversation.</div>'}
         </div>
         ${
           state.user
-            ? `<div class="field" style="margin-top:14px">
+            ? `<div class="field">
                  <textarea id="cmt-body" rows="3" placeholder="Add a comment…"></textarea>
                </div>
                <div class="actions">
@@ -1387,7 +1489,7 @@ async function openCommentsModal(meta, btnEl) {
                  <button class="btn btn-sm" id="cmt-close">Close</button>
                  <button class="btn btn-accent btn-sm" id="cmt-post">Post</button>
                </div>`
-            : `<div class="actions" style="margin-top:14px">
+            : `<div class="actions">
                  <div class="spacer"></div>
                  <button class="btn btn-sm" id="cmt-close">Close</button>
                  <a class="btn btn-accent btn-sm" href="#/login" id="cmt-signin">Sign in to comment</a>
@@ -1428,7 +1530,7 @@ async function openCommentsModal(meta, btnEl) {
         post.disabled = true;
         try {
           await api(`/entries/${meta.id}/comments`, { method: 'POST', body: { body } });
-          toast('Comment posted ✓');
+          toast('Comment posted');
           load();
         } catch (err) {
           toast(err.message);
@@ -1459,13 +1561,13 @@ async function renderSearch(q) {
     return;
   }
   viewEl.innerHTML = `
-    <div class="section-title">Artists matching “${esc(q)}”</div>
+    <h2 class="section-title">Artists matching “${esc(q)}”</h2>
     <div class="grid">
       ${artists
         .map(
           (a) => `
         <div class="card" data-artist="${esc(a.id)}">
-          ${cover(a.image_url, '', '🎤')}
+          ${cover(a.image_url, '', ICON_MIC)}
           <div class="meta">
             <div class="title">${esc(a.name)}</div>
             <div class="sub">${a.nb_album != null ? `${a.nb_album} album${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
@@ -1506,7 +1608,7 @@ async function renderArtist(id) {
         ${artist?.description ? `<div class="hero-desc">${esc(artist.description)}</div>` : ''}
       </div>
     </div>
-    <div class="section-title">Discography</div>
+    <h2 class="section-title">Discography</h2>
     ${
       albums.length
         ? `<div class="grid">${albums.map((a) => albumCard(a, avgs[a.source_id])).join('')}</div>`
@@ -1529,8 +1631,7 @@ function albumCard(a, avg) {
         </div>
         ${
           avg && avg.count
-            ? `<div class="card-rating">${starHtml(avg.average)} <b>${fmtAvg(avg.average)}</b></div>
-               <div class="card-rating-count">${avg.count} rating${avg.count === 1 ? '' : 's'}</div>`
+            ? `<div class="card-rating">${levelHtml(avg.average)} <span class="muted">${avg.count} rating${avg.count === 1 ? '' : 's'}</span></div>`
             : ''
         }
       </div>
@@ -1539,40 +1640,78 @@ function albumCard(a, avg) {
 
 // A side-by-side "album score vs. track average" panel — the app's signature
 // album/track relationship. Renders nothing when there's no data to compare.
-function takePanel(kicker, albumScore, trackAvg, ratedCount, totalTracks) {
+function takePanel(title, albumScore, trackAvg, ratedCount, totalTracks) {
   if (albumScore == null && trackAvg == null) return '';
-  const col = (label, val, sub) => `
-    <div class="take-col">
-      <div class="take-label">${label}</div>
-      ${
-        val != null
-          ? `<div class="take-val">${starHtml(val)}<span class="take-num">${fmtAvg(val)}</span></div>`
-          : '<div class="take-val muted take-empty">not yet</div>'
-      }
-      ${sub ? `<div class="muted take-sub">${sub}</div>` : ''}
-    </div>`;
+  const row = (label, val) => `
+    <div class="take-row"><span>${label}</span>${val != null ? levelHtml(val) : '<span class="muted">Not yet</span>'}</div>`;
 
-  let delta = '';
+  let verdict = '';
   if (albumScore != null && trackAvg != null) {
-    const d = Math.round((trackAvg - albumScore) * 100) / 100;
-    delta =
-      d === 0
-        ? '<div class="take-delta">The album and its tracks rate exactly the same.</div>'
-        : `<div class="take-delta">${d > 0 ? '▲' : '▼'} The songs ${
-            d > 0 ? 'outshine' : 'trail'
-          } the album as a whole by <b>${Math.abs(d)}★</b>.</div>`;
+    const d = Math.round((trackAvg - albumScore) * 10) / 10;
+    verdict = d === 0
+      ? 'The album and its songs score the same'
+      : `The songs score ${Math.abs(d).toFixed(1)} ${d > 0 ? 'higher' : 'lower'} than the album`;
   }
-
   return `
     <div class="take-panel">
-      <div class="take-kicker">${kicker}</div>
-      <div class="take-cols">
-        ${col('Album score', albumScore, null)}
-        <div class="take-vs">vs</div>
-        ${col('Track average', trackAvg, ratedCount != null && totalTracks ? `${ratedCount} of ${totalTracks} tracks` : null)}
-      </div>
-      ${delta}
+      <h3>${title}</h3>
+      ${row('Album', albumScore)}
+      ${row(`Songs${totalTracks ? ` <span class="muted">${ratedCount} of ${totalTracks} rated</span>` : ''}`, trackAvg)}
+      ${verdict ? `<p class="take-delta">${verdict}</p>` : ''}
     </div>`;
+}
+
+// The community score under an album or track title.
+function scoreLine(summary) {
+  if (!summary.count) return '<div class="avg-rating muted">Not rated yet</div>';
+  return `<div class="avg-rating">${levelHtml(summary.average)}
+    <span class="muted">from ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`;
+}
+
+function reviewsHtml(entries, noun) {
+  return entries.length
+    ? `<div class="review-list">${entries.map(reviewRow).join('')}</div>`
+    : `<div class="center-note">No ratings yet. Rate this ${noun} to start the conversation.</div>`;
+}
+
+// A track's play button, showing its number until hovered or playing.
+function trackPlayBtn(t, artist, n) {
+  if (!t.preview) return `<span class="track-n num">${n}</span>`;
+  return `<button class="sc-preview-btn" data-preview="${esc(t.preview)}" data-title="${esc(t.title)}" data-artist="${esc(artist)}" data-play-label="Play preview of ${esc(t.title)}" aria-label="Play preview of ${esc(t.title)}" title="Play 30-second preview">${previewBtnInner(`<span class="num">${n}</span>`)}</button>`;
+}
+
+// One channel on the album desk: play button, fader at your rating with a tick at
+// the community's, level meter, and the name on a strip of tape.
+function stripHtml(item, { play, name, mine, avg, delay, master = false }) {
+  const rating = mine ? mine.rating : 0;
+  return `
+    <div class="strip ${master ? 'master' : ''}" ${item.preview ? `data-clip="${esc(item.preview)}"` : ''}>
+      <div class="strip-top">${play}</div>
+      <div class="strip-bed">
+        ${faderHtml(rating, { mark: avg ?? null, label: `Your rating for ${item.title}`, delay })}
+        ${item.preview ? '<span class="meter" aria-hidden="true"></span>' : ''}
+      </div>
+      <div class="strip-val num">${rating ? rating.toFixed(1) : '–'}</div>
+      <div class="strip-name" title="${esc(item.title)}">${esc(name)}</div>
+    </div>`;
+}
+
+// Change only the rating. Saving replaces the whole entry, so the review, tags,
+// date and favorite mark are read back first and sent along.
+async function saveLevel(source_id, rating) {
+  const { entry: old } = await api(`/entries/by-source/${encodeURIComponent(source_id)}`);
+  const { entry } = await api('/entries', {
+    method: 'POST',
+    body: {
+      source_id,
+      rating,
+      review: old?.review || '',
+      is_favorite: !!old?.is_favorite,
+      listened_on: old?.listened_on || null,
+      tags: old?.tags || [],
+    },
+  });
+  return { entry, old };
 }
 
 async function renderAlbum(id) {
@@ -1587,79 +1726,97 @@ async function renderAlbum(id) {
       mine.entries.forEach((e) => (myMap[e.source_id] = e));
     } catch {}
   }
-  const myAlbum = myMap[album.source_id];
-
   // Aggregate rating + community reviews for this album.
   let summary = { average: null, count: 0, entries: [] };
   try {
     summary = await viewApi(`/items/${encodeURIComponent(album.source_id)}`);
   } catch {}
 
-  // Community averages for every track, in one request — powers the per-track
-  // scores and the album-vs-tracks comparison below.
+  // Community averages for every track, in one request. They place the ticks on
+  // the desk and feed the album-against-tracks comparison.
   let trackAvgs = {};
-  try {
-    if (tracks.length) {
-      ({ averages: trackAvgs } = await viewApi('/items/averages', {
-        method: 'POST',
-        body: { source_ids: tracks.map((t) => t.source_id) },
-      }));
-    }
-  } catch {}
+  const loadTrackAvgs = async () => {
+    if (!tracks.length) return;
+    ({ averages: trackAvgs } = await viewApi('/items/averages', {
+      method: 'POST',
+      body: { source_ids: tracks.map((t) => t.source_id) },
+    }));
+  };
+  try { await loadTrackAvgs(); } catch {}
 
-  // The average of a set of numbers, on the half-star scale (1dp, or null if empty).
+  // The average of a set of numbers, on the rating scale (1dp, or null if empty).
   const meanOf = (nums) =>
     nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 10) / 10 : null;
 
-  // Your album score vs. the average of the individual tracks you rated.
-  const myTrackScores = tracks.map((t) => myMap[t.source_id]).filter(Boolean).map((e) => e.rating);
-  const yourTake = state.user
-    ? takePanel('Your take', myAlbum ? myAlbum.rating : null, meanOf(myTrackScores), myTrackScores.length, tracks.length)
-    : '';
+  // Album score against the average of its tracks: yours, then the community's.
+  const takesHtml = () => {
+    const myScores = tracks.map((t) => myMap[t.source_id]).filter(Boolean).map((e) => e.rating);
+    const theirScores = tracks.map((t) => trackAvgs[t.source_id]).filter(Boolean).map((a) => a.average);
+    return (
+      (state.user
+        ? takePanel('Your take', myMap[album.source_id]?.rating ?? null, meanOf(myScores), myScores.length, tracks.length)
+        : '') +
+      takePanel('The community', summary.average, meanOf(theirScores), theirScores.length, tracks.length)
+    );
+  };
+  const rateLabel = () => {
+    const mine = myMap[album.source_id];
+    return mine ? `Edit your rating, ${mine.rating.toFixed(1)}` : 'Rate this album';
+  };
 
-  // The community album score vs. the average of its tracks' community scores.
-  const communityTrackScores = tracks.map((t) => trackAvgs[t.source_id]).filter(Boolean).map((a) => a.average);
-  const communityTake = takePanel(
-    'The community',
-    summary.average,
-    meanOf(communityTrackScores),
-    communityTrackScores.length,
-    tracks.length
-  );
+  // The desk's channels: the album itself, then every track.
+  const channels = [album, ...tracks];
 
   viewEl.innerHTML = `
     <div class="album-head">
-      ${cover(album.image_url).replace('class="cover"', 'style="width:240px;height:240px;border-radius:3px;object-fit:cover" class="cover"')}
+      ${cover(bigCover(album.image_url), 'hero-cover')}
       <div class="info">
-        <div class="badge">album</div>
         <h1>${esc(album.title)}</h1>
-        <div class="by">${
+        <div class="by">Album by ${
           album.artist_id
             ? `<a class="artist-link" href="#/artist/${esc(album.artist_id)}">${esc(album.artist)}</a>`
             : esc(album.artist)
-        }${album.release_date ? ` · ${esc(album.release_date)}` : ''}</div>
-        ${
-          summary.count
-            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${fmtAvg(summary.average)}</b>
-                 <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
-            : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
-        }
-        ${album.genre ? `<div class="muted" style="margin-top:6px">${esc(album.genre)}</div>` : ''}
+        }</div>
+        <div class="muted">${[fmtDate(album.release_date), album.genre].filter(Boolean).map(esc).join(', ')}</div>
+        <div id="album-score">${scoreLine(summary)}</div>
         ${album.description ? `<div class="hero-desc">${esc(album.description)}</div>` : ''}
         <div class="hero-actions btn-row">
-          <button class="btn btn-accent" id="rate-album">
-            ${myAlbum ? `Your rating: ${myAlbum.rating}★ — Edit` : 'Rate this album'}
-          </button>
-          <button class="btn" id="add-album-list">≡ Add to list</button>
-          <a class="btn" href="#/artist/${esc(album.artist_id)}">More by artist</a>
+          <button class="btn btn-accent" id="rate-album">${rateLabel()}</button>
+          <button class="btn" id="add-album-list">${ICON_LIST}Add to list</button>
+          ${album.artist_id ? `<a class="btn" href="#/artist/${esc(album.artist_id)}">More by artist</a>` : ''}
         </div>
       </div>
     </div>
 
-    ${yourTake}
-    ${communityTake}
+    <div class="section-head">
+      <h2 class="section-title">The desk</h2>
+      <span class="muted desk-key">Slide a fader to rate. <span class="key-tick"></span>Community average</span>
+    </div>
+    <div class="desk album-desk"><div class="desk-strips">
+      ${stripHtml(album, {
+        master: true,
+        play: '<span class="track-n">All</span>',
+        name: 'Album',
+        mine: myMap[album.source_id],
+        avg: summary.average,
+        delay: 0,
+      })}
+      ${tracks
+        .map((t, i) =>
+          stripHtml(t, {
+            play: trackPlayBtn(t, album.artist, i + 1),
+            name: t.title,
+            mine: myMap[t.source_id],
+            avg: trackAvgs[t.source_id]?.average,
+            delay: i + 1,
+          })
+        )
+        .join('')}
+    </div></div>
 
-    <div class="section-title">Tracks</div>
+    <div id="takes" class="takes">${takesHtml()}</div>
+
+    <h2 class="section-title">Tracks</h2>
     ${
       tracks.length
         ? `<div class="tracklist">${tracks
@@ -1667,15 +1824,10 @@ async function renderAlbum(id) {
               const mine = myMap[t.source_id];
               const ca = trackAvgs[t.source_id];
               return `
-              <div class="track-row" data-track='${esc(JSON.stringify(t))}'>
-                ${
-                  t.preview
-                    ? `<button class="sc-preview-btn" data-preview="${esc(t.preview)}" data-title="${esc(t.title)}" data-artist="${esc(album.artist)}" data-play-label="Play preview of ${esc(t.title)}" aria-label="Play preview of ${esc(t.title)}" title="Play 30-second preview">${previewBtnInner(`<span class="num">${i + 1}</span>`)}</button>`
-                    : `<div class="num">${i + 1}</div>`
-                }
-                <div class="tname">${esc(t.title)}</div>
-                ${ca ? `<div class="track-avg" title="${ca.count} community rating${ca.count === 1 ? '' : 's'}">${starHtml(ca.average)}<span class="muted">${fmtAvg(ca.average)}</span></div>` : ''}
-                ${mine ? `<div class="yourrating" title="Your rating">${'★'.repeat(Math.floor(mine.rating))}${mine.rating % 1 ? '½' : ''}</div>` : ''}
+              <div class="track-row">
+                ${trackPlayBtn(t, album.artist, i + 1)}
+                <a class="tname" href="#/track/${esc(idFromSource(t.source_id))}">${esc(t.title)}</a>
+                <span class="track-avg">${ca ? levelHtml(ca.average) : ''}</span>
                 <button class="btn btn-sm rate-track">${mine ? 'Edit' : 'Rate'}</button>
               </div>`;
             })
@@ -1683,26 +1835,99 @@ async function renderAlbum(id) {
         : `<div class="center-note">No track listing available for this album.</div>`
     }
 
-    <div class="section-title">Community reviews</div>
-    ${
-      summary.entries.length
-        ? `<div class="review-list">${summary.entries.map(reviewRow).join('')}</div>`
-        : `<div class="center-note">No ratings yet — rate this album to start the conversation.</div>`
-    }`;
+    <h2 class="section-title">Community reviews</h2>
+    <div id="album-reviews">${reviewsHtml(summary.entries, 'album')}</div>`;
 
   document.getElementById('rate-album').onclick = () => openRateModal(album);
   document.getElementById('add-album-list').onclick = () => openAddToListModal(album);
-  viewEl.querySelectorAll('.track-row').forEach((row) => {
-    const t = JSON.parse(row.dataset.track);
-    row.querySelector('.rate-track').onclick = (e) => {
-      e.stopPropagation();
-      openRateModal(t);
-    };
-    // Clicking the row (but not the Rate button) opens the track's page.
-    row.onclick = () => (location.hash = `#/track/${idFromSource(t.source_id)}`);
+  const rows = viewEl.querySelectorAll('.track-row');
+  rows.forEach((row, i) => {
+    row.querySelector('.rate-track').onclick = () => openRateModal(tracks[i]);
   });
   wireLikes();
   wireComments();
+
+  // Moving a fader rates that channel. The page is updated in place, because
+  // redrawing it would stop a preview that is playing.
+  const strips = viewEl.querySelectorAll('.desk .strip');
+  const seq = navSeq;
+  let saving = Promise.resolve(); // one save at a time, in the order they were made
+
+  const showRating = (i, entry) => {
+    if (entry) myMap[channels[i].source_id] = entry;
+    else delete myMap[channels[i].source_id];
+    if (i) rows[i - 1].querySelector('.rate-track').textContent = entry ? 'Edit' : 'Rate';
+    else document.getElementById('rate-album').textContent = rateLabel();
+  };
+  const refreshScores = async () => {
+    try {
+      [summary] = await Promise.all([viewApi(`/items/${encodeURIComponent(album.source_id)}`), loadTrackAvgs()]);
+    } catch { return; } // the rating is saved; the averages catch up on the next visit
+    document.getElementById('takes').innerHTML = takesHtml();
+    document.getElementById('album-score').innerHTML = scoreLine(summary);
+    document.getElementById('album-reviews').innerHTML = reviewsHtml(summary.entries, 'album');
+    channels.forEach((c, i) => {
+      const avg = i ? trackAvgs[c.source_id]?.average : summary.average;
+      const fader = strips[i].querySelector('.fader');
+      let tick = fader.querySelector('.fader-mark');
+      if (avg == null) return tick?.remove();
+      if (!tick) {
+        tick = document.createElement('span');
+        tick.className = 'fader-mark';
+        fader.appendChild(tick);
+      }
+      tick.style.setProperty('--m', avg / 5);
+      if (i) rows[i - 1].querySelector('.track-avg').innerHTML = levelHtml(avg);
+    });
+    wireLikes();
+    wireComments();
+  };
+
+  strips.forEach((el, i) => {
+    const item = channels[i];
+    const out = el.querySelector('.strip-val');
+    const fader = wireFader(el.querySelector('.fader'), {
+      value: myMap[item.source_id]?.rating || 0,
+      canMove: () => {
+        if (state.user) return ensureVerifiedToPost();
+        location.hash = '#/login';
+        toast('Sign in to rate music.');
+        return false;
+      },
+      onInput: (v) => (out.textContent = v ? v.toFixed(1) : '–'),
+      onCommit: (v, before) => {
+        if (!v) {
+          fader.reset(before);
+          return toast('To remove a rating, use its Edit button');
+        }
+        saving = saving.then(async () => {
+          try {
+            const { entry, old } = await saveLevel(item.source_id, v);
+            if (seq !== navSeq) return;
+            showRating(i, entry);
+            refreshScores();
+            toastAction(`${item.title} set to ${v.toFixed(1)}`, 'Undo', async () => {
+              try {
+                const restored = old
+                  ? (await saveLevel(item.source_id, old.rating)).entry
+                  : (await api(`/entries/${entry.id}`, { method: 'DELETE' }), null);
+                if (seq !== navSeq) return route();
+                fader.reset(restored?.rating || 0);
+                showRating(i, restored);
+                refreshScores();
+              } catch (err) {
+                toast(err.message);
+              }
+            });
+          } catch (err) {
+            if (seq !== navSeq) return;
+            fader.reset(myMap[item.source_id]?.rating || 0);
+            toast(err.message);
+          }
+        });
+      },
+    });
+  });
 }
 
 async function renderTrack(id) {
@@ -1735,18 +1960,17 @@ async function renderTrack(id) {
 
   viewEl.innerHTML = `
     <div class="album-head">
-      ${cover(track.image_url, '', '♪').replace('class="cover"', 'style="width:240px;height:240px;border-radius:3px;object-fit:cover" class="cover"')}
+      ${cover(bigCover(track.image_url), 'hero-cover', ICON_NOTE)}
       <div class="info">
-        <div class="badge">track</div>
         <h1>${esc(track.title)}</h1>
-        <div class="by">${
+        <div class="by">Track by ${
           track.artist_id
             ? `<a class="artist-link" href="#/artist/${esc(track.artist_id)}">${esc(track.artist)}</a>`
             : esc(track.artist)
-        }${dur ? ` · ${dur}` : ''}</div>
+        }${dur ? `, <span class="num">${dur}</span>` : ''}</div>
         ${
           track.album
-            ? `<div class="muted" style="margin-top:6px">from ${
+            ? `<div class="muted">From ${
                 track.album_id
                   ? `<a class="artist-link" href="#/album/${esc(track.album_id)}">${esc(track.album)}</a>`
                   : esc(track.album)
@@ -1754,33 +1978,24 @@ async function renderTrack(id) {
             : ''
         }
         ${track.description ? `<div class="hero-desc">${esc(track.description)}</div>` : ''}
-        ${
-          summary.count
-            ? `<div class="avg-rating">${starHtml(summary.average)} <b>${fmtAvg(summary.average)}</b>
-                 <span class="muted">· ${summary.count} rating${summary.count === 1 ? '' : 's'}</span></div>`
-            : `<div class="avg-rating muted">Not rated yet — be the first.</div>`
-        }
+        ${scoreLine(summary)}
         <div class="hero-actions btn-row">
           <button class="btn btn-accent" id="rate-track-btn">
-            ${mine ? `Your rating: ${mine.rating}★ — Edit` : 'Rate this track'}
+            ${mine ? `Edit your rating, ${mine.rating.toFixed(1)}` : 'Rate this track'}
           </button>
           ${
             track.preview
               ? `<button class="btn sc-preview-inline" data-preview="${esc(track.preview)}" data-title="${esc(track.title)}" data-artist="${esc(track.artist)}" data-play-label="Play preview" aria-label="Play preview" title="Play 30-second preview">${previewBtnInner()}<span class="sc-preview-label">Preview</span></button>`
               : ''
           }
-          <button class="btn" id="add-track-list">≡ Add to list</button>
+          <button class="btn" id="add-track-list">${ICON_LIST}Add to list</button>
           ${track.album_id ? `<a class="btn" href="#/album/${esc(track.album_id)}">View album</a>` : ''}
         </div>
       </div>
     </div>
 
-    <div class="section-title">Community reviews</div>
-    ${
-      summary.entries.length
-        ? `<div class="review-list">${summary.entries.map(reviewRow).join('')}</div>`
-        : `<div class="center-note">No ratings yet — rate this track to start the conversation.</div>`
-    }`;
+    <h2 class="section-title">Community reviews</h2>
+    ${reviewsHtml(summary.entries, 'track')}`;
 
   document.getElementById('rate-track-btn').onclick = () => openRateModal(track);
   document.getElementById('add-track-list').onclick = () => openAddToListModal(track);
@@ -1809,11 +2024,10 @@ async function renderProfile(username) {
   } catch {}
 
   viewEl.innerHTML = `
-    <div class="section-title">${isMe ? 'Your profile' : `@${esc(user.username)}`}</div>
     <div class="profile-head">
       ${avatarImg(user.avatar_url, user.username, 'avatar-lg')}
       <div class="profile-id">
-        <h1 style="margin:0 0 4px">@${esc(user.username)}</h1>
+        <h1>${esc(user.username)}</h1>
         <div class="profile-meta">
           <a class="count-chip" href="#/u/${esc(user.username)}/followers"><b>${data.followers ?? 0}</b> followers</a>
           <a class="count-chip" href="#/u/${esc(user.username)}/following"><b>${data.following ?? 0}</b> following</a>
@@ -1833,31 +2047,31 @@ async function renderProfile(username) {
     </div>
     <div class="stat-line">
       <span class="stat"><b>${stats.count}</b> ratings</span>
-      <span class="stat"><b>${fmtAvg(stats.average) ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${fmtAvg(stats.average)?.toFixed(1) ?? '–'}</b> average</span>
       <span class="stat"><b>${stats.albums}</b> albums</span>
       <span class="stat"><b>${stats.tracks}</b> tracks</span>
       <span class="stat"><b>${stats.favorites}</b> favorites</span>
-      ${isMe && stats.count ? '<a class="stat-more" href="#/stats">View full stats →</a>' : ''}
+      ${isMe && stats.count ? '<a class="more" href="#/stats">All stats</a>' : ''}
     </div>
 
-    ${favSection('★ Top 5 albums', 'album', favs.albums, isMe)}
-    ${favSection('★ Top 5 songs', 'track', favs.tracks, isMe)}
+    ${favSection('Top 5 albums', 'album', favs.albums, isMe)}
+    ${favSection('Top 5 songs', 'track', favs.tracks, isMe)}
 
     ${listsSection(user.username, lists, isMe)}
 
-    <div class="section-title">
-      ${isMe ? 'Your log' : 'Their log'}
-      ${isMe && entries.length ? '<a class="stat-more" href="#/log">Search &amp; filter →</a>' : ''}
+    <div class="section-head">
+      <h2 class="section-title">${isMe ? 'Your log' : 'Their log'}</h2>
+      ${isMe && entries.length ? '<a class="more" href="#/log">Search and filter</a>' : ''}
     </div>
     ${
       entries.length
-        ? `<div class="grid">${entries.map(entryCard).join('')}</div>`
+        ? `<div class="sessions">${entries.map((e, i) => entryCard(e, i)).join('')}</div>`
         : `<div class="center-note">No ratings yet. Search for an artist to get started.</div>`
     }
 
     ${
       (data.comments && data.comments.length) || isMe
-        ? `<div class="section-title">${isMe ? 'Your comments' : 'Comments'}</div>
+        ? `<h2 class="section-title">${isMe ? 'Your comments' : 'Comments'}</h2>
            ${
              data.comments && data.comments.length
                ? `<div class="pcmt-list">${data.comments.map(profileCommentRow).join('')}</div>`
@@ -1944,7 +2158,7 @@ async function renderSettings() {
   loading();
 
   viewEl.innerHTML = `
-    <div class="section-title">Account &amp; security</div>
+    <h1 class="page-title">Account &amp; security</h1>
 
     <div class="settings-panel">
       <h2 class="settings-h">Change password</h2>
@@ -1999,7 +2213,7 @@ function wirePasswordForm() {
     try {
       await api('/auth/password', { method: 'POST', body: { current, password } });
       form.reset();
-      toast('Password updated ✓ Other devices signed out.');
+      toast('Password updated, other devices signed out');
       loadSessions(); // the revocation just changed the list
     } catch (ex) {
       err.textContent = ex.message;
@@ -2079,7 +2293,7 @@ async function renderLog(initialTag = '') {
   const filters = { q: '', type: '', sort: 'recent', tag: initialTag };
 
   viewEl.innerHTML = `
-    <div class="section-title">Your log</div>
+    <h1 class="page-title">Your log</h1>
     <div class="log-controls">
       <input type="search" id="log-q" class="log-search" placeholder="Search titles, artists, reviews…" />
       <select id="log-type" class="log-select" aria-label="Filter by type">
@@ -2094,7 +2308,7 @@ async function renderLog(initialTag = '') {
       </select>
     </div>
     <div id="log-tags" class="log-tags"></div>
-    <div id="log-results">${'<div class="spinner"><div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div>'}</div>`;
+    <div id="log-results"><div class="spinner"><div class="loader" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>Loading…</div></div>`;
 
   const qEl = document.getElementById('log-q');
   const typeEl = document.getElementById('log-type');
@@ -2120,7 +2334,7 @@ async function renderLog(initialTag = '') {
       .join('');
     host.innerHTML =
       `<span class="log-tags-label">Filter by tag:</span>${chips}` +
-      (filters.tag ? '<button class="tag-chip tag-clear" data-tag="">clear ✕</button>' : '');
+      (filters.tag ? '<button class="tag-chip tag-clear" data-tag="">Clear</button>' : '');
     host.querySelectorAll('[data-tag]').forEach((b) => {
       b.onclick = () => {
         filters.tag = b.dataset.tag;
@@ -2158,13 +2372,14 @@ async function renderLog(initialTag = '') {
       (filters.q ? ` matching “${esc(filters.q)}”` : '');
     results.innerHTML = entries.length
       ? `<p class="muted log-count">${entries.length} rating${entries.length === 1 ? '' : 's'}${qualifier}</p>
-         <div class="grid">${entries.map(entryCard).join('')}</div>`
+         <div class="sessions">${entries.map((e, i) => entryCard(e, i)).join('')}</div>`
       : `<div class="center-note">No ratings match your filters.${
           filters.q || filters.tag || filters.type ? ' Try clearing them.' : ''
         }</div>`;
     wireCards();
     wireLikes();
     wireComments();
+    wireLevels();
   }
 
   load();
@@ -2177,20 +2392,21 @@ async function renderStats() {
 
   if (!stats.count) {
     viewEl.innerHTML = `
-      <div class="section-title">Your stats</div>
+      <h1 class="page-title">Your stats</h1>
       <div class="center-note">No ratings yet — rate some music and your stats will show up here.</div>`;
     return;
   }
 
-  // Rating histogram (5.0 → 0.5, full scale even where a bucket is empty).
+  // How often each score is used, as a row of ten channels from 0.5 to 5.
   const maxDist = Math.max(1, ...distribution.map((d) => d.count));
-  const histHtml = distribution
+  const histHtml = [...distribution]
+    .sort((a, b) => a.rating - b.rating)
     .map(
-      (d) => `
-      <div class="hist-row">
-        <span class="hist-label">${d.rating.toFixed(1)}<span class="hist-star">★</span></span>
-        <span class="hist-track"><span class="hist-bar" style="width:${(d.count / maxDist) * 100}%"></span></span>
-        <span class="hist-count">${d.count}</span>
+      (d, i) => `
+      <div class="eq-band" role="img" aria-label="${d.count} rating${d.count === 1 ? '' : 's'} of ${d.rating.toFixed(1)}">
+        <span class="num eq-count">${d.count || ''}</span>
+        ${faderHtml((d.count / maxDist) * 5, { delay: i })}
+        <span class="num eq-label">${d.rating.toFixed(1)}</span>
       </div>`
     )
     .join('');
@@ -2203,8 +2419,8 @@ async function renderStats() {
       <li class="toprow">
         <span class="toprank">${i + 1}</span>
         <span class="topname">${esc(a.artist)}</span>
-        <span class="topmeter"><span class="topmeter-fill" style="width:${(a.count / maxArtist) * 100}%"></span></span>
-        <span class="topmeta">${a.count}× · ★${fmtAvg(a.average)}</span>
+        <span class="topmeter"><span class="topmeter-fill" style="--v:${a.count / maxArtist}"></span></span>
+        <span class="topmeta">${a.count} rated, avg ${fmtAvg(a.average).toFixed(1)}</span>
       </li>`
     )
     .join('');
@@ -2217,8 +2433,8 @@ async function renderStats() {
       <li class="toprow">
         <span class="toprank">${i + 1}</span>
         <a class="topname topname-link" href="#/log/${encodeURIComponent(t.tag)}">${esc(t.tag)}</a>
-        <span class="topmeter"><span class="topmeter-fill" style="width:${(t.count / maxTag) * 100}%"></span></span>
-        <span class="topmeta">${t.count}× · ★${fmtAvg(t.average)}</span>
+        <span class="topmeter"><span class="topmeter-fill" style="--v:${t.count / maxTag}"></span></span>
+        <span class="topmeta">${t.count} rated, avg ${fmtAvg(t.average).toFixed(1)}</span>
       </li>`
     )
     .join('');
@@ -2226,15 +2442,15 @@ async function renderStats() {
   // Trailing 12-month activity as a small column chart.
   const maxMonth = Math.max(1, ...byMonth.map((m) => m.count));
   const monthHtml = byMonth
-    .map((m) => {
+    .map((m, i) => {
       const [y, mo] = m.month.split('-');
       const label = MONTH_ABBR[Number(mo) - 1];
-      const pct = m.count ? Math.max(6, Math.round((m.count / maxMonth) * 100)) : 0;
+      const height = m.count ? Math.max(0.06, m.count / maxMonth) : 0;
       return `
-      <div class="month-col" title="${label} ${y}: ${m.count} rating${m.count === 1 ? '' : 's'}">
+      <div class="month-col ${i === byMonth.length - 1 ? 'now' : ''}" title="${label} ${y}: ${m.count} rating${m.count === 1 ? '' : 's'}">
         <span class="month-count">${m.count || ''}</span>
-        <span class="month-bar-wrap"><span class="month-bar" style="height:${pct}%"></span></span>
-        <span class="month-label">${label[0]}</span>
+        <span class="month-bar-wrap"><span class="month-bar" style="--v:${height}"></span></span>
+        <span class="month-label">${label}</span>
       </div>`;
     })
     .join('');
@@ -2244,27 +2460,26 @@ async function renderStats() {
     : null;
 
   viewEl.innerHTML = `
-    <div class="section-title">Your stats</div>
+    <h1 class="page-title">Your stats</h1>
     <div class="stat-line">
       <span class="stat"><b>${stats.count}</b> ratings</span>
-      <span class="stat"><b>${fmtAvg(stats.average) ?? '—'}</b> avg score</span>
+      <span class="stat"><b>${fmtAvg(stats.average)?.toFixed(1) ?? '–'}</b> average</span>
       <span class="stat"><b>${stats.albums}</b> albums</span>
       <span class="stat"><b>${stats.tracks}</b> tracks</span>
       <span class="stat"><b>${stats.favorites}</b> favorites</span>
     </div>
     ${sinceText ? `<p class="muted stats-since">Logging music since ${sinceText}.</p>` : ''}
 
+    <section class="desk eq-desk">
+      <h2 class="disc-head">How you score</h2>
+      <div class="eq">${histHtml}</div>
+    </section>
+
     <div class="stats-grid">
       <section class="stats-panel">
-        <h2 class="disc-head">Rating distribution</h2>
-        <div class="hist">${histHtml}</div>
-      </section>
-      <section class="stats-panel">
-        <h2 class="disc-head">Most-rated artists</h2>
+        <h2 class="disc-head">Most rated artists</h2>
         <ol class="toplist">${artistHtml}</ol>
       </section>
-    </div>
-
     ${
       topTags && topTags.length
         ? `<section class="stats-panel">
@@ -2274,10 +2489,11 @@ async function renderStats() {
         : ''
     }
 
-    <section class="stats-panel">
-      <h2 class="disc-head">Activity · last 12 months</h2>
-      <div class="months">${monthHtml}</div>
-    </section>`;
+      <section class="stats-panel">
+        <h2 class="disc-head">Ratings per month</h2>
+        <div class="months">${monthHtml}</div>
+      </section>
+    </div>`;
 }
 
 // A list of users (followers or following) with an inline follow toggle.
@@ -2287,7 +2503,7 @@ async function renderUserList(username, kind) {
   const heading = kind === 'followers' ? 'Followers' : 'Following';
   viewEl.innerHTML = `
     <div class="section-title">
-      <a class="artist-link" href="#/u/${esc(user.username)}">@${esc(user.username)}</a> · ${heading}
+      <a class="artist-link" href="#/u/${esc(user.username)}">${esc(user.username)}</a> · ${heading}
     </div>
     ${
       users.length
@@ -2303,7 +2519,7 @@ function userRow(u) {
   return `
     <div class="user-row">
       <a class="user-row-id" href="#/u/${esc(u.username)}">
-        ${avatarImg(u.avatar_url, u.username, 'avatar-sm')}@${esc(u.username)}
+        ${avatarImg(u.avatar_url, u.username, 'avatar-sm')}${esc(u.username)}
       </a>
       ${
         !u.isMe && state.user
@@ -2335,7 +2551,7 @@ function wireUserRows() {
 
 // A "Top 5" strip on a profile. `list` is ordered; shows an Edit button when isMe.
 function favSection(title, item_type, list, isMe) {
-  const icon = item_type === 'track' ? '♪' : '♫';
+  const icon = item_type === 'track' ? ICON_NOTE : ICON_DISC;
   const tiles = list.length
     ? list
         .map(
@@ -2348,10 +2564,10 @@ function favSection(title, item_type, list, isMe) {
       </div>`
         )
         .join('')
-    : `<div class="fav-empty">${isMe ? 'No favorites yet — hit Edit to pick your top 5.' : 'None chosen yet.'}</div>`;
+    : `<div class="fav-empty">${isMe ? 'Nothing here yet. Use Edit to pick five.' : 'None chosen yet.'}</div>`;
   return `
     <div class="fav-head">
-      <div class="section-title" style="margin:0">${title}</div>
+      <h2 class="section-title">${title}</h2>
       ${isMe ? `<button class="btn btn-sm" data-edit-fav="${item_type}">Edit</button>` : ''}
     </div>
     <div class="fav-row">${tiles}</div>`;
@@ -2360,7 +2576,7 @@ function favSection(title, item_type, list, isMe) {
 // Modal for editing one top-5 list: reorder/remove current picks, add from rated items.
 function openFavoritesEditor(item_type, current, candidates) {
   const noun = item_type === 'album' ? 'albums' : 'songs';
-  const icon = item_type === 'track' ? '♪' : '♫';
+  const icon = item_type === 'track' ? ICON_NOTE : ICON_DISC;
   let selected = current.map((f) => ({
     source_id: f.source_id,
     title: f.title,
@@ -2399,7 +2615,7 @@ function openFavoritesEditor(item_type, current, candidates) {
     try {
       await api('/favorites', { method: 'PUT', body: { item_type, items: selected } });
       close();
-      toast('Favorites saved ✓');
+      toast('Favorites saved');
       route();
     } catch (err) {
       toast(err.message);
@@ -2412,8 +2628,8 @@ function openFavoritesEditor(item_type, current, candidates) {
     const full = selected.length >= 5;
     modalRoot.innerHTML = `
       <div class="modal fav-modal">
-        <h3 style="margin:0 0 4px">Your top 5 ${noun}</h3>
-        <div class="muted" style="font-size:12.5px;margin-bottom:14px">${selected.length}/5 chosen · reorder with ↑ ↓</div>
+        <h3>Your top 5 ${noun}</h3>
+        <div class="muted modal-sub">${selected.length} of 5 chosen</div>
 
         <div class="fav-edit-list">
           ${
@@ -2426,9 +2642,9 @@ function openFavoritesEditor(item_type, current, candidates) {
               ${cover(s.image_url, 'fav-mini', icon)}
               <div class="fav-edit-meta"><div class="fav-t">${esc(s.title)}</div><div class="fav-a">${esc(s.artist)}</div></div>
               <div class="fav-edit-btns">
-                <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
-                <button class="btn btn-sm" data-down="${i}" ${i === selected.length - 1 ? 'disabled' : ''}>↓</button>
-                <button class="btn btn-sm btn-danger" data-rm="${i}">✕</button>
+                <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${ICON_UP}</button>
+                <button class="btn btn-sm" data-down="${i}" ${i === selected.length - 1 ? 'disabled' : ''} aria-label="Move down">${ICON_DOWN}</button>
+                <button class="btn btn-sm btn-danger" data-rm="${i}" aria-label="Remove">${ICON_X}</button>
               </div>
             </div>`
                   )
@@ -2437,7 +2653,7 @@ function openFavoritesEditor(item_type, current, candidates) {
           }
         </div>
 
-        <div class="section-title" style="margin:16px 0 8px">Add from your rated ${noun}</div>
+        <h4 class="pick-h">Add from your rated ${noun}</h4>
         <div class="fav-pick-list">
           ${
             available.length
@@ -2447,7 +2663,7 @@ function openFavoritesEditor(item_type, current, candidates) {
             <div class="fav-pick-row">
               ${cover(c.image_url, 'fav-mini', icon)}
               <div class="fav-edit-meta"><div class="fav-t">${esc(c.title)}</div><div class="fav-a">${esc(c.artist)}</div></div>
-              <button class="btn btn-sm btn-accent" data-add="${idx}" ${full ? 'disabled' : ''}>+ Add</button>
+              <button class="btn btn-sm btn-accent" data-add="${idx}" ${full ? 'disabled' : ''}>Add</button>
             </div>`
                   )
                   .join('')
@@ -2482,11 +2698,11 @@ function openFavoritesEditor(item_type, current, candidates) {
 
 // A catalog card that also shows the community score (used on the Discover page).
 function discoverCard(e) {
-  const icon = e.item_type === 'track' ? '♪' : '♫';
+  const icon = e.item_type === 'track' ? ICON_NOTE : ICON_DISC;
   const score =
     e.average != null
-      ? `<div class="row">${starHtml(e.average)} <b>${fmtAvg(e.average)}</b>
-           <span class="muted">· ${e.rating_count} rating${e.rating_count === 1 ? '' : 's'}</span></div>`
+      ? `<div class="row">${levelHtml(e.average)}
+           <span class="muted">${e.rating_count} rating${e.rating_count === 1 ? '' : 's'}</span></div>`
       : '';
   return `
     <div class="card" data-open="${e.item_type}:${esc(idFromSource(e.source_id))}">
@@ -2499,6 +2715,21 @@ function discoverCard(e) {
     </div>`;
 }
 
+// A numbered row for the trending chart.
+function chartRow(e, i) {
+  return `
+    <a class="chart-row" href="${itemHref(e)}">
+      <span class="num chart-n">${i + 1}</span>
+      ${cover(e.image_url, 'shelf-cover', e.item_type === 'track' ? ICON_NOTE : ICON_DISC)}
+      <span class="shelf-text">
+        <span class="title">${esc(e.title)}</span>
+        <span class="sub">${esc(e.artist)}</span>
+      </span>
+      ${e.average != null ? levelHtml(e.average) : ''}
+      <span class="muted chart-count">${e.rating_count} rating${e.rating_count === 1 ? '' : 's'}</span>
+    </a>`;
+}
+
 async function renderDiscover() {
   loading();
   let data;
@@ -2509,25 +2740,27 @@ async function renderDiscover() {
     return;
   }
 
-  const shelf = (title, sub, items) =>
+  const shelf = (title, sub, items, body) =>
     items && items.length
-      ? `<div class="disc-head">
-           <div class="section-title" style="margin:0;border:0;padding:0">${title}</div>
-           <div class="muted disc-sub">${sub}</div>
-         </div>
-         <div class="grid">${items.map(discoverCard).join('')}</div>`
+      ? `<section>
+           <h2 class="section-title">${title}</h2>
+           <p class="muted disc-sub">${sub}</p>
+           ${body(items)}
+         </section>`
       : '';
+  const grid = (items) => `<div class="grid">${items.map(discoverCard).join('')}</div>`;
+  const chart = (items) => `<div class="chart-list">${items.map(chartRow).join('')}</div>`;
 
   const shelves = [
     state.user
-      ? shelf('Recommended for you', 'Loved by listeners whose taste lines up with yours', data.recommended)
+      ? shelf('Recommended for you', 'Loved by listeners whose taste lines up with yours', data.recommended, grid)
       : '',
-    shelf('Trending on Sound-Check', 'The most-rated albums and songs right now', data.trending),
-    shelf('Top rated', 'Highest-scoring picks from the community', data.topRated),
+    shelf('Trending on Sound-Check', 'The most-rated albums and songs right now', data.trending, chart),
+    shelf('Top rated', 'Highest-scoring picks from the community', data.topRated, grid),
   ].filter(Boolean);
 
   viewEl.innerHTML = `
-    <div class="section-title">Discover</div>
+    <h1 class="page-title">Discover</h1>
     ${
       shelves.length
         ? shelves.join('')
@@ -2562,7 +2795,7 @@ function listCard(l) {
     '<span class="lc-blank"></span>'.repeat(Math.max(0, 4 - covers.length));
   return `
     <a class="list-card" href="#/list/${l.id}">
-      <div class="lc-collage ${covers.length ? '' : 'empty'}">${covers.length ? cells : '♫'}</div>
+      <div class="lc-collage ${covers.length ? '' : 'empty'}">${covers.length ? cells : ICON_DISC}</div>
       <div class="lc-body">
         <div class="lc-title">${esc(l.title)}</div>
         <div class="muted lc-meta">${l.count} item${l.count === 1 ? '' : 's'}${l.ranked ? ' · ranked' : ''}</div>
@@ -2575,10 +2808,10 @@ function listCard(l) {
 function listsSection(username, lists, isMe) {
   return `
     <div class="fav-head">
-      <div class="section-title" style="margin:0">≡ Lists</div>
+      <h2 class="section-title">Lists</h2>
       ${
         isMe
-          ? '<button class="btn btn-sm" id="new-list">+ New list</button>'
+          ? '<button class="btn btn-sm" id="new-list">New list</button>'
           : lists.length
             ? `<a class="btn btn-sm" href="#/u/${esc(username)}/lists">See all</a>`
             : ''
@@ -2609,10 +2842,10 @@ async function renderUserLists(username) {
   const isMe = state.user && state.user.username.toLowerCase() === username.toLowerCase();
   viewEl.innerHTML = `
     <div class="fav-head">
-      <div class="section-title" style="margin:0">
-        <a class="artist-link" href="#/u/${esc(user.username)}">@${esc(user.username)}</a> · Lists
-      </div>
-      ${isMe ? '<button class="btn btn-sm" id="new-list">+ New list</button>' : ''}
+      <h2 class="section-title">
+        <a class="artist-link" href="#/u/${esc(user.username)}">${esc(user.username)}</a>’s lists
+      </h2>
+      ${isMe ? '<button class="btn btn-sm" id="new-list">New list</button>' : ''}
     </div>
     ${
       lists.length
@@ -2651,7 +2884,7 @@ function renderListView(list) {
       (it, i) => `
       <div class="list-item" data-open="${it.item_type}:${esc(idFromSource(it.source_id))}">
         ${list.ranked ? `<div class="list-rank">${i + 1}</div>` : ''}
-        ${cover(it.image_url, 'list-item-cover', it.item_type === 'track' ? '♪' : '♫')}
+        ${cover(it.image_url, 'list-item-cover', it.item_type === 'track' ? ICON_NOTE : ICON_DISC)}
         <div class="list-item-meta">
           <div class="title">${esc(it.title)}</div>
           <div class="sub">${esc(it.artist)}</div>
@@ -2660,12 +2893,12 @@ function renderListView(list) {
         ${
           canOrder
             ? `<div class="list-move">
-                 <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
-                 <button class="btn btn-sm" data-down="${i}" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
+                 <button class="btn btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${ICON_UP}</button>
+                 <button class="btn btn-sm" data-down="${i}" ${i === items.length - 1 ? 'disabled' : ''} aria-label="Move down">${ICON_DOWN}</button>
                </div>`
             : ''
         }
-        ${list.isMine ? `<button class="btn btn-sm btn-danger" data-rm="${it.id}" title="Remove from list" aria-label="Remove">✕</button>` : ''}
+        ${list.isMine ? `<button class="btn btn-sm btn-danger" data-rm="${it.id}" title="Remove from list" aria-label="Remove">${ICON_X}</button>` : ''}
       </div>`
     )
     .join('');
@@ -2674,7 +2907,7 @@ function renderListView(list) {
     <div class="list-head">
       <h1>${esc(list.title)}</h1>
       <div class="list-byline">
-        by <a class="artist-link" href="#/u/${esc(list.username)}">@${esc(list.username)}</a>
+        by <a class="artist-link" href="#/u/${esc(list.username)}">${esc(list.username)}</a>
         · ${items.length} item${items.length === 1 ? '' : 's'}${list.ranked ? ' · ranked' : ''}
       </div>
       ${list.description ? `<p class="list-desc">${esc(list.description)}</p>` : ''}
@@ -2714,7 +2947,7 @@ function renderListView(list) {
               method: 'PUT',
               body: { title: list.title, description: list.description, ranked: list.ranked, items: before },
             });
-            toast('Restored ✓');
+            toast('Restored');
             redraw(restored);
           } catch (err) {
             toast(err.message);
@@ -2767,7 +3000,7 @@ function renderListView(list) {
         toastAction('List deleted', 'Undo', async () => {
           try {
             const { list: recreated } = await api('/lists', { method: 'POST', body: restore });
-            toast('List restored ✓');
+            toast('List restored');
             location.hash = `#/list/${recreated.id}`;
           } catch (err) {
             toast(err.message);
@@ -2791,7 +3024,7 @@ function openListEditor(list, onSaved) {
 
   modalRoot.innerHTML = `
     <div class="modal">
-      <h3 style="margin:0 0 14px">${editing ? 'Edit list' : 'New list'}</h3>
+      <h3>${editing ? 'Edit list' : 'New list'}</h3>
       <div class="form-error" id="list-err"></div>
       <div class="field">
         <label>Title</label>
@@ -2827,12 +3060,12 @@ function openListEditor(list, onSaved) {
         // No items in the body: the server then leaves the list's items alone.
         const { list: updated } = await api(`/lists/${list.id}`, { method: 'PUT', body });
         close();
-        toast('List saved ✓');
+        toast('List saved');
         onSaved(updated);
       } else {
         const { list: created } = await api('/lists', { method: 'POST', body });
         close();
-        toast('List created ✓');
+        toast('List created');
         location.hash = `#/list/${created.id}`;
       }
     } catch (err) {
@@ -2864,8 +3097,8 @@ async function openAddToListModal(item) {
 
   modalRoot.innerHTML = `
     <div class="modal">
-      <h3 style="margin:0 0 2px">Add to list</h3>
-      <div class="muted" style="font-size:12.5px;margin-bottom:14px">${esc(item.title)} · ${esc(item.artist)}</div>
+      <h3>Add to list</h3>
+      <div class="muted modal-sub">${esc(item.title)} · ${esc(item.artist)}</div>
       <div class="addlist-list">
         ${
           lists.length
@@ -2881,7 +3114,7 @@ async function openAddToListModal(item) {
             : '<div class="muted">You have no lists yet — create one below.</div>'
         }
       </div>
-      <div class="field" style="margin-top:14px">
+      <div class="field">
         <label>Or start a new list</label>
         <input id="al-new" maxlength="120" placeholder="New list name…" />
       </div>
@@ -2897,7 +3130,7 @@ async function openAddToListModal(item) {
       try {
         await api(`/lists/${b.dataset.list}/items`, { method: 'POST', body: listItemBody(item) });
         close();
-        toast('Added to list ✓');
+        toast('Added to list');
       } catch (err) {
         toast(err.message);
       }
@@ -2910,7 +3143,7 @@ async function openAddToListModal(item) {
     try {
       const { list } = await api('/lists', { method: 'POST', body: { title, items: [listItemBody(item)] } });
       close();
-      toast('List created ✓');
+      toast('List created');
       location.hash = `#/list/${list.id}`;
     } catch (err) {
       toast(err.message);
@@ -2954,7 +3187,7 @@ async function handleGoogleCredential(response) {
   try {
     const res = await api('/auth/google', { method: 'POST', body: { credential: response.credential } });
     setSession(res.user);
-    toast(`Welcome, ${res.user.username}!`);
+    toast(`Signed in as ${res.user.username}`);
     location.hash = '#/me';
   } catch (err) {
     if (errEl) errEl.textContent = err.message;
@@ -2978,7 +3211,7 @@ async function mountGoogleButton() {
     theme: currentTheme() === 'dark' ? 'filled_black' : 'outline',
     size: 'large',
     text: 'continue_with',
-    shape: 'pill',
+    shape: 'rectangular',
     width: 320,
   });
   holder.hidden = false;
@@ -3012,7 +3245,7 @@ function renderLogin() {
               ? `<p class="pw-hint">At least 8 characters, with one capital letter and one special character.</p>`
               : ''}
           </div>
-          <button class="btn btn-accent" style="width:100%" type="submit">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
+          <button class="btn btn-accent btn-wide" type="submit">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
         </form>
         ${mode === 'login'
           ? `<button type="button" class="linklike" id="forgot-link">Forgot password?</button>`
@@ -3071,7 +3304,7 @@ function renderLogin() {
           });
         }
         setSession(res.user);
-        toast(`Welcome, ${res.user.username}!`);
+        toast(`Signed in as ${res.user.username}`);
         location.hash = '#/me';
       } catch (err) {
         errEl.textContent = err.message;
@@ -3095,6 +3328,11 @@ function wireCards() {
 
 // ---------- Router ----------
 async function route() {
+  await showPage();
+  wireLevels();
+}
+
+async function showPage() {
   navSeq += 1;
   const hash = location.hash || '#/feed';
   const [, path, arg, sub] = hash.split('/');
@@ -3163,7 +3401,7 @@ function initSearchAutocomplete() {
       .map(
         (a, i) => `
         <div class="suggest-item ${i === active ? 'active' : ''}" data-i="${i}" role="option" aria-selected="${i === active}">
-          ${cover(a.image_url, 'suggest-img', '🎤')}
+          ${cover(a.image_url, 'suggest-img', ICON_MIC)}
           <div class="suggest-meta">
             <div class="suggest-name">${esc(a.name)}</div>
             <div class="suggest-sub">${a.nb_album != null ? `${a.nb_album} release${a.nb_album === 1 ? '' : 's'}` : 'Artist'}</div>
